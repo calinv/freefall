@@ -3,7 +3,7 @@
 //! EditableText). Generic over the D-Bus seam so it is tested on any OS.
 
 use freefall_client_core::backend::{Accessibility, AxAction};
-use freefall_client_core::privacy::{AxNode, ProcessProbe, TargetBinding};
+use freefall_client_core::privacy::{AxNode, ProcessProbe, TargetBinding, element_table};
 use freefall_client_core::protocol::AxElement;
 
 use crate::atspi::{self, Listed, PRESS_ACTIONS, Source};
@@ -18,6 +18,72 @@ pub struct AtspiAx<S: Source> {
 }
 
 impl<S: Source> AtspiAx<S> {
+    /// Return the logical desktop centre of an exact visible match. This
+    /// independent read leaves the session's selection and action table intact.
+    pub fn verify_window_text(
+        &mut self,
+        target: TargetBinding,
+        title: &str,
+        window: [f64; 4],
+        shared: [f64; 4],
+        expected: &str,
+    ) -> Result<Option<[f64; 2]>, String> {
+        let valid = |r: [f64; 4]| r.into_iter().all(f64::is_finite) && r[2] > 0.0 && r[3] > 0.0;
+        if title.trim().is_empty()
+            || expected.trim().is_empty()
+            || expected.chars().count() > 160
+            || !valid(window)
+            || !valid(shared)
+        {
+            return Err("invalid window text check".into());
+        }
+
+        let probe = self.probe.as_ref();
+        let resolve = |src: &mut S| {
+            let obj = atspi::select_window(src, target, probe, title).ok()?;
+            let info = src.info(&obj).ok()?;
+            let rect = info.extents?;
+            // Toolkit and compositor logical coordinates may round differently.
+            (info.name == title
+                && !info.secure()
+                && atspi::role(&info.role_name).0 == "window"
+                && atspi::has_state(&info.states, atspi::state::SHOWING)
+                && rect[2] > 0
+                && rect[3] > 0
+                && rect
+                    .into_iter()
+                    .zip(window)
+                    .all(|(a, b)| (f64::from(a) - b).abs() <= 2.0))
+            .then_some((obj, rect))
+        };
+        let (obj, rect) = resolve(&mut self.src).ok_or("stale_target")?;
+        // Use the integral AT-SPI bounds for a one-to-one mapping.
+        let region = rect.map(f64::from);
+        let frame = [rect[2] as u32, rect[3] as u32];
+        let snapshot = atspi::read_scoped_tree(&mut self.src, target, probe, region, frame, Some(&obj))
+            .map_err(|_| "stale_target")?;
+        let roots = snapshot.roots;
+        if resolve(&mut self.src) != Some((obj, rect))
+            || roots[0].title.as_deref() != Some(title)
+            || roots[0].rect != [0, 0, i64::from(rect[2]), i64::from(rect[3])]
+        {
+            return Err("stale_target".into());
+        }
+        let (table, truncated) = element_table(&roots, target, frame);
+        let point = table.iter().find_map(|e| {
+            let matches =
+                e.value.as_deref() == Some(expected) || (e.role != "field" && e.title.as_deref() == Some(expected));
+            let x = region[0] + e.x as f64 + e.w as f64 / 2.0;
+            let y = region[1] + e.y as f64 + e.h as f64 / 2.0;
+            let inside = |r: [f64; 4]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3];
+            (matches && e.w > 0 && e.h > 0 && inside(window) && inside(shared)).then_some([x, y])
+        });
+        if (truncated || snapshot.incomplete || table.is_empty()) && point.is_none() {
+            return Err("incomplete accessibility table".into());
+        }
+        Ok(point)
+    }
+
     pub fn select_window(&mut self, target: TargetBinding, title: &str) -> Result<(), String> {
         self.window = Some(atspi::select_window(&mut self.src, target, self.probe.as_ref(), title)?);
         self.last_target = None;
@@ -38,7 +104,7 @@ impl<S: Source> AtspiAx<S> {
 impl<S: Source> Accessibility for AtspiAx<S> {
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.last_target = None;
-        let (roots, listed) = atspi::read_scoped_tree(
+        let snapshot = atspi::read_scoped_tree(
             &mut self.src,
             target,
             self.probe.as_ref(),
@@ -46,9 +112,9 @@ impl<S: Source> Accessibility for AtspiAx<S> {
             frame,
             self.window.as_ref(),
         )?;
-        self.listed = listed;
+        self.listed = snapshot.listed;
         self.last_target = Some(target);
-        Ok(roots)
+        Ok(snapshot.roots)
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
@@ -78,8 +144,121 @@ impl<S: Source> Accessibility for AtspiAx<S> {
 mod tests {
     use super::*;
     use crate::atspi::tests::{Alive, FakeBus, obj};
-    use freefall_client_core::privacy::element_table;
     use std::collections::HashMap;
+
+    #[test]
+    fn verifies_only_exact_visible_text_inside_both_rectangles() {
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let window = [100.0, 100.0, 400.0, 300.0];
+        let mut bus = FakeBus::fixture();
+        let go = obj(":1.5", "/go");
+        bus.nodes.get_mut(&go).unwrap().0.description = "Description".into();
+        for node in [obj(":1.5", "/secret"), obj(":1.9", "/b")] {
+            bus.nodes.get_mut(&node).unwrap().0.extents = Some([110, 110, 20, 20]);
+        }
+        let mut ax = AtspiAx::new(bus, Box::new(Alive(HashMap::from([(10, 7)]))));
+        let check = |ax: &mut AtspiAx<FakeBus>, shared, expected: &str| {
+            ax.verify_window_text(target, "Freefall Fixture", window, shared, expected)
+                .unwrap()
+        };
+        assert_eq!(check(&mut ax, window, "Ada"), Some([210.0, 122.0]));
+        assert_eq!(check(&mut ax, window, "Go"), Some([150.0, 185.0]));
+        for excluded in [
+            "Ad",
+            "ada",
+            "Name",
+            "Password",
+            "hunter2",
+            "Secret",
+            "Other app",
+            "Description",
+        ] {
+            assert_eq!(check(&mut ax, window, excluded), None);
+        }
+        assert_eq!(check(&mut ax, [100.0, 100.0, 50.0, 300.0], "Go"), None);
+        ax.src.nodes.get_mut(&go).unwrap().0.extents = Some([110, 170, 0, 30]);
+        assert_eq!(check(&mut ax, window, "Go"), None);
+        ax.src.nodes.get_mut(&go).unwrap().0.extents = Some([480, 170, 80, 30]);
+        assert_eq!(check(&mut ax, [0.0, 0.0, 800.0, 600.0], "Go"), None);
+        assert!(ax.src.text_reads.iter().all(|node| node == &obj(":1.5", "/name")));
+        assert!(ax.src.acted.is_empty());
+    }
+
+    #[test]
+    fn a_partial_tree_cannot_establish_an_initial_absence() {
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let window = [100.0, 100.0, 400.0, 300.0];
+        let mut bus = FakeBus::fixture();
+        bus.nodes.remove(&obj(":1.5", "/go"));
+        let mut ax = AtspiAx::new(bus, Box::new(Alive(HashMap::from([(10, 7)]))));
+        assert!(
+            ax.verify_window_text(target, "Freefall Fixture", window, window, "Go")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn discards_a_match_if_the_process_changes_during_the_read() {
+        use std::cell::Cell;
+
+        struct Restart(Cell<u32>);
+        impl ProcessProbe for Restart {
+            fn start_time(&self, _: u32) -> Option<u64> {
+                let checks = self.0.get();
+                self.0.set(checks + 1);
+                // One check at selection, one at the start of the walk.
+                Some(if checks < 2 { 7 } else { 8 })
+            }
+        }
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let window = [100.0, 100.0, 400.0, 300.0];
+        let mut bus = FakeBus::fixture();
+        bus.nodes.get_mut(&obj(":1.5", "/w")).unwrap().1 = vec![obj(":1.5", "/name")];
+        let mut ax = AtspiAx::new(bus, Box::new(Restart(Cell::new(0))));
+        assert!(
+            ax.verify_window_text(target, "Freefall Fixture", window, window, "Ada")
+                .is_err()
+        );
+        assert_eq!(ax.src.text_reads, vec![obj(":1.5", "/name")]);
+    }
+
+    #[test]
+    fn rejects_unverified_windows_before_reading_contents() {
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let window = [100.0, 100.0, 400.0, 300.0];
+        let title = "Freefall Fixture";
+        let mut ax = AtspiAx::new(FakeBus::fixture(), Box::new(Alive(HashMap::from([(10, 7)]))));
+        ax.select_window(target, title).unwrap();
+        let refused = |ax: &mut AtspiAx<FakeBus>, target, title: &str, expected: &str| {
+            assert!(ax.verify_window_text(target, title, window, window, expected).is_err());
+            assert!(!ax.src.info_reads.contains(&obj(":1.5", "/name")));
+            assert!(ax.src.text_reads.is_empty());
+        };
+        refused(&mut ax, target, "", "Ada");
+        refused(&mut ax, target, "Missing", "Ada");
+        refused(&mut ax, target, title, "");
+        refused(&mut ax, target, title, &"é".repeat(161));
+        refused(
+            &mut ax,
+            TargetBinding {
+                start_time: 8,
+                ..target
+            },
+            title,
+            "Ada",
+        );
+        let first = obj(":1.5", "/w");
+        for rect in [None, Some([103, 100, 400, 300])] {
+            ax.src.nodes.get_mut(&first).unwrap().0.extents = rect;
+            refused(&mut ax, target, title, "Ada");
+        }
+        let root = obj(":1.5", "/org/a11y/atspi/accessible/root");
+        let sibling = obj(":1.5", "/second");
+        ax.src.nodes.get_mut(&root).unwrap().1.push(sibling.clone());
+        ax.src
+            .add(sibling, "frame", 23, title, [100, 100, 400, 300], vec![], None);
+        refused(&mut ax, target, title, "Ada");
+    }
 
     #[test]
     fn window_selection_pins_one_tree_even_after_rename_and_refuses_replacement() {

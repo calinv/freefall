@@ -16,7 +16,8 @@
 //!   D-Bus, only the target's own connections (pid plus start time), checked
 //!   again for every bus name met while walking. Background mode acts through
 //!   Action, EditableText and Component.GrabFocus, never the pointer. Password
-//!   text is never read. Full-screen sessions do not touch AT-SPI at all.
+//!   text is never read. Full-screen capture does not use AT-SPI. The desktop can separately
+//!   request an explicit, local read-only text check on a selected window.
 //!
 //! `platform: "linux"` in session.create comes from the client name (core
 //! `platform_of`). User input reaches the session through the core runner's

@@ -37,8 +37,7 @@ pub struct DbusSource {
 impl DbusSource {
     /// Connect to the accessibility bus (its address comes from the session
     /// bus), turning toolkit accessibility on for apps that wait for it.
-    /// Called only for Private mode (an element table of the bound target);
-    /// full-screen sessions never connect, so they never switch it on.
+    /// Private mode only. Visual checks use the read-only connection.
     pub fn connect() -> Result<DbusSource, String> {
         let session = Connection::session().map_err(e)?;
         // org.a11y.Status.IsEnabled = true: GTK4 and Qt only expose their
@@ -50,6 +49,15 @@ impl DbusSource {
             "Set",
             &("org.a11y.Status", "IsEnabled", Value::from(true)),
         );
+        Self::from_session(session)
+    }
+
+    /// An explicit local visual check must leave desktop accessibility settings alone.
+    pub fn connect_read_only() -> Result<DbusSource, String> {
+        Self::from_session(Connection::session().map_err(e)?)
+    }
+
+    fn from_session(session: Connection) -> Result<DbusSource, String> {
         let address: String = session
             .call_method(
                 Some("org.a11y.Bus"),

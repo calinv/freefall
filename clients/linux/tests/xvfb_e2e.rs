@@ -15,7 +15,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Accessibility, AxAction, Capture, Input};
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::lines::Button;
+use freefall_client_core::plan::{Mapping, PlannedEvent};
 use freefall_client_core::privacy::{CaptureScope, ProcessProbe, TargetBinding, element_table, plan_capture};
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
@@ -147,11 +148,38 @@ fn xvfb_end_to_end() {
     );
     let dump = serde_json::to_string(&table).unwrap();
     assert!(!dump.contains("hunter2"), "the password text leaked");
+    let window = windows.iter().find(|w| w.owner == target && w.on_screen).unwrap().rect;
+    let title = "Freefall Fixture freefall-fixture";
+    assert!(
+        ax.verify_window_text(target, title, window, plan.region, "Press me")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        ax.verify_window_text(target, title, window, plan.region, "hunter2"),
+        Ok(None)
+    );
+
+    let mut observer = AtspiAx::new(DbusSource::connect_read_only().unwrap(), Box::new(ProcProbe));
+    assert_eq!(
+        observer.verify_window_text(target, title, window, plan.region, "Pressed 1"),
+        Ok(None)
+    );
 
     // 5. Background mode acts through AT-SPI without the pointer.
     let el = |t: &str| table.iter().find(|e| e.title.as_deref() == Some(t)).unwrap().clone();
     assert_eq!(ax.act(target, &el("Press me"), &AxAction::Press), Ok("ax-press"));
     wait_for("the press", || status("FREEFALL_FIXTURE_STATUS")["pressed"] == 1);
+    assert!(
+        observer
+            .verify_window_text(target, title, window, plan.region, "Pressed 1")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        observer.verify_window_text(target, title, window, plan.region, "Pressed 0"),
+        Ok(None)
+    );
     assert_eq!(ax.act(target, &el("Name"), &AxAction::Focus), Ok("ax-focus"));
     assert_eq!(
         ax.act(target, &el("Name"), &AxAction::Insert("Ada".into())),
@@ -191,7 +219,47 @@ fn xvfb_end_to_end() {
         "XTest input is tagged as the agent's: {seen:?}"
     );
 
-    // 7. The whole client against the real brain (fake model), Private mode.
+    // 7. A real accepted click on empty space must not verify a state change.
+    // The other fixture covers the right half of the button, so click its left side.
+    let mut click = |x, y| {
+        xtest
+            .post(
+                &[
+                    PlannedEvent::MouseMove { x, y },
+                    PlannedEvent::MouseDown { button: Button::Left },
+                    PlannedEvent::MouseUp { button: Button::Left },
+                ],
+                Mode::Drive,
+                None,
+            )
+            .unwrap();
+    };
+    let visual = plan_capture(&CaptureScope::FullScreen { display: 1 }, bounds, &windows).unwrap();
+    click(window[0] + 4., window[1] + 4.);
+    let before = full.grab(1, &visual).unwrap();
+    assert_eq!(
+        observer.verify_window_text(target, title, window, bounds, "Pressed 2"),
+        Ok(None)
+    );
+    let button = el("Press me");
+    let mapping = Mapping {
+        region: plan.region,
+        frame: size,
+    };
+    let (left, mid) = mapping.to_global(button.x + 12, button.y + button.h / 2).unwrap();
+    click(left, mid);
+    assert_eq!(x.pointer().unwrap(), (left.floor() as i16, mid.floor() as i16));
+    wait_for("the XTest click", || status("FREEFALL_FIXTURE_STATUS")["pressed"] == 2);
+    wait_for("a fresh screen", || full.grab(1, &visual).unwrap().jpeg != before.jpeg);
+    assert!(
+        observer
+            .verify_window_text(target, title, window, bounds, "Pressed 2")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(status("FREEFALL_OTHER_STATUS")["pressed"], 0);
+
+    // 8. The whole client against the real brain (fake model), Private mode.
     if let Ok(python) = std::env::var("FREEFALL_PYTHON") {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
         let fixture = PathBuf::from(std::env::var_os("FREEFALL_FIXTURE_STATUS").unwrap());

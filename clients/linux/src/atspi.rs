@@ -286,6 +286,7 @@ struct Walk<'a> {
     region: [f64; 4],
     frame: [u32; 2],
     scoped: bool,
+    incomplete: bool,
     nodes: usize,
     listed: Vec<Listed>,
 }
@@ -306,10 +307,14 @@ impl Walk<'_> {
 
     fn node(&mut self, obj: &ObjRef, depth: usize) -> Option<Accessible> {
         if depth > MAX_DEPTH || self.nodes >= MAX_NODES {
+            self.incomplete = true;
             return None;
         }
         self.nodes += 1;
-        let info = self.src.info(obj).ok()?;
+        let Ok(info) = self.src.info(obj) else {
+            self.incomplete = true;
+            return None;
+        };
         // The application root has no SHOWING state; below it, hidden
         // subtrees (other tabs, closed menus) are skipped.
         if depth > 0 && !has_state(&info.states, state::SHOWING) {
@@ -334,7 +339,9 @@ impl Walk<'_> {
         // with their displayed contents on the Text interface.
         let read_text = matches!(norm, "field" | "terminal") || (norm == "text" && info.name.is_empty());
         let text = if !secure && read_text && info.has("Text") {
-            self.src.text(obj, MAX_TEXT)
+            let value = self.src.text(obj, MAX_TEXT);
+            self.incomplete |= value.is_none();
+            value
         } else {
             None
         };
@@ -359,7 +366,11 @@ impl Walk<'_> {
             rect,
             obj: obj.clone(),
         });
-        for child in self.src.children(obj).unwrap_or_default() {
+        let Ok(children) = self.src.children(obj) else {
+            self.incomplete = true;
+            return Some(a);
+        };
+        for child in children {
             if child.bus != obj.bus && !self.owned_by_target(&child.bus) {
                 continue;
             }
@@ -380,7 +391,16 @@ pub fn read_tree(
     region: [f64; 4],
     frame: [u32; 2],
 ) -> Result<(Vec<AxNode>, Vec<Listed>), String> {
-    read_scoped_tree(src, target, probe, region, frame, None)
+    let snapshot = read_scoped_tree(src, target, probe, region, frame, None)?;
+    Ok((snapshot.roots, snapshot.listed))
+}
+
+/// Best effort is useful for browsing, but a failed read cannot establish
+/// that a particular text was absent before an action.
+pub(crate) struct Snapshot {
+    pub roots: Vec<AxNode>,
+    pub listed: Vec<Listed>,
+    pub incomplete: bool,
 }
 
 pub(crate) fn read_scoped_tree(
@@ -390,7 +410,7 @@ pub(crate) fn read_scoped_tree(
     region: [f64; 4],
     frame: [u32; 2],
     window: Option<&ObjRef>,
-) -> Result<(Vec<AxNode>, Vec<Listed>), String> {
+) -> Result<Snapshot, String> {
     let apps = target_apps(src, target, probe)?;
     let buses = apps.iter().map(|a| (a.bus.clone(), true)).collect();
     let mut w = Walk {
@@ -401,6 +421,7 @@ pub(crate) fn read_scoped_tree(
         region,
         frame,
         scoped: window.is_some(),
+        incomplete: false,
         nodes: 0,
         listed: Vec::new(),
     };
@@ -419,7 +440,11 @@ pub(crate) fn read_scoped_tree(
             }
         }
     }
-    Ok((roots, w.listed))
+    Ok(Snapshot {
+        roots,
+        listed: w.listed,
+        incomplete: w.incomplete,
+    })
 }
 
 /// The listed object an element of the table refers to (same role, title,
