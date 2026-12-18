@@ -55,7 +55,7 @@ names this flag.
 |---|---|---|
 | Full screen (default) | root window, RandR monitors | ScreenCast portal, monitor source, PipeWire (`pipewire` feature) |
 | Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew all of it since its pixmap was made (first redirect, map, resize) | ScreenCast portal, window source (the compositor streams that one window) |
-| Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read; full-screen runs never touch AT-SPI | same |
+| Accessibility (Private mode and optional desktop checks) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read. Visual control defaults to screen pixels alone | same |
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
 | Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
 | Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Shift+Esc), stops everything at once. Requires the compositor to report the bound keys. |
@@ -208,6 +208,23 @@ An evicted frame appears as unavailable. A successful input report
 means the client posted the event. Check the subsequent frame to verify
 its effect. KWin handles window management. Application interaction
 uses the visual planner and ordinary keyboard and pointer events.
+
+#### Optional local text verification
+
+Select a specific window and authorize the session. For one command, check
+**Verifică text nou prin AT-SPI** and enter the exact text you expect to
+appear, up to 160 characters. For example, enter `Saved` and ask the agent to
+click Save. This requires an accessible window with matching title, process
+identity and screen geometry. It is unavailable in automatic foreground
+selection. If the text already exists or the initial check is inconclusive,
+the client stops before sending application input.
+
+After input, the desktop takes a fresh frame, checks the same window and
+reports whether the text appeared. No check triggers a second click.
+Only the local helper reads the accessibility tree. It leaves the desktop
+accessibility setting unchanged. The ordinary screen capture still includes
+visible text. Wayland apps that omit global coordinates may be unverifiable.
+The usual visual workflow remains available with the option off.
 
 #### Optional Hermes planner
 

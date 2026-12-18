@@ -4,7 +4,18 @@
 
 Un răspuns pozitiv al clientului confirmă trimiterea inputului. O captură mai nouă permite inspectarea efectului. O verificare independentă compară o valoare observată cu o așteptare fixată înaintea acțiunii. Aceste informații se păstrează separat.
 
-În prezent, Brain înregistrează intern sursa finalizării unui pas. Pentru pașii Hermes, modelul vizual descrie rezultatul și Brain verifică numărul pasului și formatul descrierii. În modul privat, [verificările literale](../../src/freefall/server/interactive.py) caută valoarea cerută în tabelul de accesibilitate asociat unei capturi proaspete. Ele încă nu sunt disponibile în modul vizual general.
+În prezent, Brain înregistrează intern sursa finalizării unui pas. Pentru pașii Hermes, modelul vizual descrie rezultatul și Brain verifică numărul pasului și formatul descrierii. În modul privat, [verificările literale](../../src/freefall/server/interactive.py) caută valoarea cerută în tabelul de accesibilitate asociat unei capturi proaspete.
+
+## Verificarea locală a unui text nou
+
+În clientul desktop, după autorizare, selectează o fereastră anume și bifează **Verifică text nou prin AT-SPI**. Introdu textul exact așteptat după comandă, de exemplu `Salvat`. Opțiunea se aplică unei singure comenzi în acea fereastră. Rămâne dezactivată implicit. Câmpul separat permite verificarea fără a include rezultatul așteptat în instrucțiunea către model.
+
+1. Clientul activează fereastra și verifică titlul curent, procesul, momentul pornirii lui, geometria și zona partajată. [Cititorul AT-SPI](../../clients/linux/src/ax.rs) caută o singură fereastră vizibilă cu acest titlu în procesul ales. Admite o diferență de cel mult două unități logice la rotunjirea fiecărei coordonate și dimensiuni.
+2. Dacă textul este deja prezent sau citirea inițială nu poate stabili absența lui, clientul oprește comanda înaintea inputului în aplicație. Activarea ferestrei poate fi deja vizibilă.
+3. După o cerere încheiată cu input confirmat, clientul cere un cadru nou și repetă verificarea. O potrivire exactă în valoarea unui element sau în titlul unui element care nu este câmp de editare trebuie să aibă centrul în fereastră și în zona partajată. KWin verifică din nou focusul, geometria și suprapunerea la punctul găsit.
+4. [Rezultatul local](../../clients/desktop/src/verification.rs) se afișează cu numărul cadrului. Nu trimitem arborele AT-SPI sau valoarea de verificat ca date suplimentare către Brain. Captura obișnuită poate conține textul afișat. Citirea are o limită de cinci secunde per proces auxiliar și nu schimbă setarea de accesibilitate a desktopului.
+
+Verificarea observă o schimbare între două citiri. Nu demonstrează cauzalitatea sau persistența după reîncărcare. Textul tranzitoriu poate dispărea înainte de citirea finală. Unele aplicații Wayland nu publică poziții globale utilizabile. Rezultatul rămâne local în această etapă și nu declanșează o nouă acțiune.
 
 ## Verdictul propus pentru scenarii
 
