@@ -196,6 +196,8 @@ def test_invalid_points(points):
         "other.desktops = [{id:'there'}];",
         "other.frameGeometry.x = 4.5;",
         "other.hidden = true;",
+        "other.deleted = true;",
+        "other.opacity = 0;",
     ],
 )
 def test_check_points_accepts_visible_points_without_writes(setup):
@@ -205,6 +207,28 @@ def test_check_points_accepts_visible_points_without_writes(setup):
         "restored": ["first", "second"],
         "active": "second",
     }
+
+
+@pytest.mark.parametrize(
+    "overlay",
+    [
+        "other.dock = true; other.onAllDesktops = true; other.desktops = [];",
+        "other.notification = true; other.pid = 0;",
+        "other.popupMenu = true; other.managed = false;",
+        "other.appletPopup = true; other.opacity = 0.5;",
+    ],
+)
+def test_unselectable_overlay_blocks_only_covered_points(overlay):
+    setup = STACK + "other.normalWindow = false;" + overlay
+    assert [w["id"] for w in execute({"action": "list"}, setup)["response"]["windows"]] == ["second"]
+    assert "acoperi" in execute(CHECK, setup)["response"]["error"]
+    assert execute(dict(CHECK, points=CHECK["points"][:1]), setup)["response"] == {"ok": True}
+
+
+@pytest.mark.parametrize("kind", ["tooltip", "outline", "dndIcon", "onScreenDisplay"])
+def test_passive_overlay_does_not_block_input(kind):
+    setup = STACK + f"other.normalWindow = false; other.{kind} = true;"
+    assert execute(CHECK, setup)["response"] == {"ok": True}
 
 
 @pytest.mark.parametrize(

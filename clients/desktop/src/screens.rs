@@ -23,7 +23,7 @@ impl Selection {
         let screens: Vec<Screen> =
             serde_json::from_value(value.clone()).map_err(|_| "Lista monitoarelor este invalidă.")?;
         if screens.is_empty() || screens.iter().any(|s| s.region[2] < 1. || s.region[3] < 1.) {
-            return Err("Nu pot confirma monitoarele din KDE.".into());
+            return Err("Nu pot confirma monitoarele active.".into());
         }
         let mut choices: Vec<_> = screens
             .iter()
@@ -69,16 +69,21 @@ impl Selection {
         Ok(now.len() == 1)
     }
 
+    /// The bounding rectangle of staggered monitors can include empty space.
+    pub fn contains(&self, point: [f64; 2]) -> bool {
+        self.screens.iter().any(|screen| {
+            let r = screen.region;
+            (0..2).all(|i| point[i] >= r[i] && point[i] < r[i] + r[i + 2])
+        })
+    }
+
     pub fn check_window(&self, reply: &Value) -> Result<Region, String> {
         let r: Region =
             serde_json::from_value(reply["region"].clone()).map_err(|_| "Nu pot identifica poziția ferestrei.")?;
-        let area = self.region();
         // Window decorations may extend beyond the output. Require the
         // centre of the window inside it; input points are gated separately.
-        if !(0..2).all(|i| {
-            let centre = r[i] + r[i + 2] / 2.;
-            r[i + 2] > 0. && centre >= area[i] && centre < area[i] + area[i + 2]
-        }) {
+        let centre = [r[0] + r[2] / 2., r[1] + r[3] / 2.];
+        if r[2] <= 0. || r[3] <= 0. || !self.contains(centre) {
             return Err(format!(
                 "Mută fereastra pe {} sau oprește partajarea și alege alt monitor.",
                 self.label()
@@ -106,6 +111,10 @@ mod tests {
         assert!(choices[1].check_window(&window).is_ok());
         assert!(choices[2].check_window(&window).is_ok());
         assert!(choices[2].check_window(&json!({})).is_err());
+        assert!(!choices[2].contains([3000., 1100.]));
+        assert!(!choices[2].contains([2048., 1080.]));
+        assert!(choices[2].contains([2047., 1100.]));
+        assert!(choices[2].check_window(&json!({"region":[2050,1090,200,100]})).is_err());
     }
     #[test]
     fn offset_displays_and_missing_screens() {

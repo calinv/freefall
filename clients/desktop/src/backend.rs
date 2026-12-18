@@ -371,6 +371,11 @@ impl Worker {
     }
 
     fn check(&self, task: &Task, points: Option<&[pointer::Point]>) -> Result<Value, String> {
+        // Layout can change after activation, including while the model thinks.
+        self.selection.check_layout()?;
+        if points.is_some_and(|points| points.iter().any(|p| !self.selection.contains(*p))) {
+            return Err("Poziția nu se află pe un monitor partajat.".into());
+        }
         let mut req = json!({"op":"check","window":task.window,"geometry":true,"verify":task.expected.is_some()});
         if let Some(p) = points {
             req["points"] = json!(p);
@@ -389,7 +394,6 @@ impl Worker {
         expected: &str,
         capture: impl FnOnce() -> Result<(), String>,
     ) -> Result<bool, String> {
-        self.selection.check_layout()?;
         let region = self
             .window_region
             .borrow()
@@ -419,7 +423,6 @@ impl Worker {
         if validate(point)? != q.title {
             return Err("Titlul ferestrei s-a schimbat în timpul verificării.".into());
         }
-        self.selection.check_layout()?;
         Ok(point.is_some())
     }
 

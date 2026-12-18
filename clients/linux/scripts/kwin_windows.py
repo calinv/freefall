@@ -106,10 +106,11 @@ function execute(request) {
         return {monitors};
     const activity = workspace.currentActivity;
     const inScope = w =>
-        w.managed && !w.deleted && (w.normalWindow || w.dialog || w.utility) &&
+        !w.deleted &&
         (w.onAllDesktops || w.desktops.some(d => d.id === desktop)) &&
         (!w.activities.length || w.activities.indexOf(activity) !== -1);
-    const usable = w => w.pid > 0 && w.internalId && inScope(w);
+    const usable = w => w.pid > 0 && w.internalId && w.managed &&
+        (w.normalWindow || w.dialog || w.utility) && inScope(w);
     let windows;
     if (request.action === "stack") {
         const [x, y, width, height] = request.region;
@@ -166,13 +167,15 @@ function execute(request) {
                 !points.every(p => Array.isArray(p) && p.length === 2 &&
                     p.every(Number.isFinite) && contains(frame, p)))
             return {error: "Nu pot confirma poziția în fereastra aleasă."};
-        // KWin orders windows from bottom to top. A covering window may lack a PID.
+        // KWin orders windows from bottom to top. Panels, notifications and
+        // unmanaged menus can intercept input even when we cannot select them.
         const index = stack.findIndex(w => String(w.internalId) === request.id && w.pid === request.pid);
         if (index < 0)
             return {error: "Nu pot confirma ordinea ferestrelor."};
         for (let i = index + 1; i < stack.length; ++i) {
             const w = stack[i];
-            if (!inScope(w) || w.minimized || w.hidden || w.opacity === 0)
+            if (w.minimized || w.hidden || w.opacity === 0 ||
+                    w.tooltip || w.dndIcon || w.outline || w.onScreenDisplay || !inScope(w))
                 continue;
             const other = w.frameGeometry;
             if (!validFrame(other) || points.some(p => contains(other, p)))
