@@ -48,7 +48,7 @@ from .conditional import ConditionalInput
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from .interactive import ElementRequest, visual_shortcut
 from .agent_session import AgentSessionBrain
-from .hermes_transport import HermesTransport
+from .hermes_transport import HERMES_MODELS, HermesTransport
 from . import routines
 
 HEADER = struct.Struct(">BdI")
@@ -522,9 +522,11 @@ class Session:
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
-        if self.visual_session and os.getenv("FREEFALL_HERMES") == "agent":
+        # A missing visual authorization must never route Hermes to native Codex.
+        native_codex = split_spec(self.cfg.provider)[0] in WARM_VENDORS
+        if os.getenv("FREEFALL_HERMES") == "agent" and (self.visual_session or native_codex):
             self.hermes_agent = HermesTransport()
-        if not self.hermes_agent and self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
+        if not self.hermes_agent and self.warming is None and native_codex:
             self.warming = asyncio.create_task(self.warm_provider())
 
     async def warm_provider(self):
@@ -1129,7 +1131,7 @@ class Session:
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
-        if agent is not None:
+        if self.hermes_agent is not None or agent is not None:
             # The agent owns every model call. Safety decisions stay offline.
             model = NoModel()
             decision = get_decider("local", cfg)
@@ -1269,8 +1271,8 @@ class Session:
         if agent is not None:
             if visual_limit is None or not self.visual_session or provider or (mode and mode != "drive"):
                 raise ValueError("Hermes Agent requires an authorized visual request with an action limit")
-            if self.cfg.provider not in {"ollama:qwen3-vl:8b-instruct", "ollama:qwen3-vl:30b-a3b-instruct"}:
-                raise ValueError("Hermes Agent requires local Ollama Qwen3-VL")
+            if self.cfg.provider not in HERMES_MODELS:
+                raise ValueError("Hermes Agent requires local Ollama Qwen3-VL or chatgpt:")
         elif visual_limit is not None and (intent := visual_shortcut(text)) is not None:
             return self.start_instant(text, intent, mode, decider, user=user, visual_verify=visual_verify)
         if user and key is None and provider is None and element_request is None and visual_limit is None:

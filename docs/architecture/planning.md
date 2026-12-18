@@ -9,13 +9,13 @@
 | Motor | Valoare | Cine decide |
 | --- | --- | --- |
 | **Freefall nativ** (implicit) | `0` | Brain interpretează cererea și aplică [regulile native](execution.md). Poate rezolva direct o scurtătură sau cere modelului vizual următoarea comandă. |
-| **Hermes Agent** | `agent` | Agentul Hermes primește cererea și capturile. Alege câte o acțiune în aceeași conversație cu Qwen3-VL local, până la răspunsul final sau oprire. |
+| **Hermes Agent** | `agent` | Agentul Hermes primește cererea și capturile. Alege câte o acțiune în aceeași conversație cu modelul ales, până la răspunsul final sau oprire. |
 
-Hermes Agent folosește profilul Ollama selectat, `qwen3-vl:8b-instruct` sau `qwen3-vl:30b-a3b-instruct`. Pentru Codex folosește modul nativ. Vezi [instalarea și testul cu imagini sintetice](../../clients/README.md#hermes-agent).
+Hermes Agent folosește profilul Ollama selectat, `qwen3-vl:8b-instruct` sau `qwen3-vl:30b-a3b-instruct`, ori **Codex · ChatGPT** la alegerea explicită a utilizatorului. O eroare la Qwen nu activează Codex. Vezi [instalarea și autentificarea](../../clients/README.md#hermes-agent).
 
 ## Cum circulă datele în Hermes Agent
 
-1. [Brain](../../src/freefall/server/hermes_transport.py) pornește la prima cerere un proces Python separat, cu director temporar și un canal privat prin intrarea și ieșirea standard. Procesul poate fi refolosit în sesiunea autorizată. Un filtru Python limitează conexiunile prin socket la Ollama pe `127.0.0.1:11434`. Acest filtru nu oferă izolarea unui container.
+1. [Brain](../../src/freefall/server/hermes_transport.py) pornește la prima cerere un proces Python separat, cu director temporar și un canal privat prin intrarea și ieșirea standard. Modelul rămâne fix pe durata sesiunii. Pentru Qwen, filtrul Python permite doar Ollama pe `127.0.0.1:11434`. Pentru Codex, permite conexiuni pe portul 443 la adresele rezolvate pentru `chatgpt.com` și `auth.openai.com`. Acest filtru nu oferă izolarea unui container.
 2. [Procesul Hermes](../../src/freefall/server/hermes_runtime.py) creează un agent nou pentru fiecare cerere. Trimite textul, limita de acțiuni și captura inițială modelului. Singurul instrument disponibil este `freefall`. Agentul nu primește acces la shell, la serverul MCP general sau la dispozitivele de input.
 3. Instrumentul propune o comandă. Coordonatele se raportează la captura întreagă, pe o scară de la 0 la 1000 pe fiecare axă. Brain verifică propunerea și bugetul. Clientul aplică restricțiile locale înainte de input.
 4. Brain întoarce rezultatul, bugetul rămas și captura, inclusiv detaliul mărit la `inspect`. Modelul indică starea vizibilă și obiectivul rămas la fiecare apel. Are istoricul textual și cel mult două observații vizuale. După o încercare blocată primește doar cea mai recentă captură disponibilă. Pentru `type`, agentul trebuie să confirme explicit că a observat focusul în câmpul cerut. Brain păstrează pentru comparație cadrul de după gestul de focalizare, inclusiv după actualizarea capturii.

@@ -93,8 +93,8 @@ jpeg-decoder to display the frames already sent to the brain.
 1. Choose Qwen3-VL 8B (default), Qwen3-VL 30B or Codex via ChatGPT.
    The local options require the corresponding Ollama tag
    `qwen3-vl:8b-instruct` or `qwen3-vl:30b-a3b-instruct`.
-   **Codex sends screenshots and task content to OpenAI.** It uses the
-   existing `chatgpt:` provider and a trusted CLI signed in with
+   **Codex sends screenshots and task content to OpenAI.** [Hermes Agent](#hermes-agent)
+   signs in separately. Freefall nativ uses a trusted Codex CLI signed in with
    `codex login`. Set `FREEFALL_CODEX_BIN` to an absolute path for a
    custom installation. The launcher also recognizes a private local
    installation at `.scratch/desktop-codex/codex`.
@@ -266,22 +266,29 @@ The usual visual workflow remains available with the option off.
 
 Choose the engine before authorizing desktop control. **Freefall nativ**
 is the default and needs no Hermes installation. **Hermes Agent** runs a
-visual conversation with the selected local Qwen3-VL model. For Codex,
-choose **Freefall nativ**. Stop sharing to switch engines. The desktop
+visual conversation with the selected Qwen3-VL or Codex model. Stop sharing
+to switch engines or providers. The desktop
 sets `FREEFALL_HERMES=0` or `FREEFALL_HERMES=agent` for Brain.
 
-From the repository root, with `uv`, `unzip`, `sha256sum`, `curl` and
-local Ollama available, install Hermes and pull the model you intend to use.
+From the repository root, install Hermes with `uv`, `unzip`, `sha256sum` and `curl`.
 
 ```bash
 scripts/install-hermes.sh
-ollama pull qwen3-vl:8b-instruct
 ```
 
 The installer verifies the Hermes 1.0.7 archive and uses its lockfile
 in a separate Python 3.14 environment at `.scratch/hermes-venv`.
-The other supported profile is `qwen3-vl:30b-a3b-instruct`.
-Ollama must be listening on `127.0.0.1:11434`.
+
+**Local Qwen** requires Ollama on `127.0.0.1:11434`. Run
+`ollama pull qwen3-vl:8b-instruct` or use `qwen3-vl:30b-a3b-instruct`.
+The local worker has no automatic fallback to Codex.
+
+**Codex · ChatGPT** uses Hermes' `openai-codex` provider. Stop screen sharing
+and run `scripts/login-hermes-codex.sh` once to sign in through the browser.
+Hermes keeps its own OAuth profile in `~/.local/share/freefall/hermes-codex`.
+The login flow leaves the Codex CLI credential file alone. The worker uses
+the first model in Hermes' built-in Codex list, which may differ from the
+native CLI default. Requests use your ChatGPT allowance.
 
 With Freefall installed in `.venv`, test the 8B profile on synthetic
 screenshots before authorizing real input. This test simulates the client
@@ -291,7 +298,10 @@ and skips if a different model is already loaded in Ollama.
 FREEFALL_TEST_OLLAMA=1 FREEFALL_TEST_QWEN_SIZE=8b .venv/bin/python -m pytest -o addopts="" -q tests/test_ollama_visual_live.py -k hermes_agent
 ```
 
-Start `clients/linux/scripts/desktop.sh`, choose the local Qwen profile
+To test the Codex path offline with a simulated login and responses, run
+`FREEFALL_HERMES_OFFLINE_TEST=1 .venv/bin/python -m pytest -o addopts="" -q tests/test_hermes_codex_offline.py`.
+
+Start `clients/linux/scripts/desktop.sh`, choose the desired model
 and **Hermes Agent**, then authorize the intended monitor and window.
 Brain starts a private worker on the first request. Each request gets
 a fresh conversation with the task, action limit and current screenshot.

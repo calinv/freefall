@@ -22,7 +22,7 @@ flowchart TD
     CLI[CLI · MCP · scenariu] --> R
     R --> O[Brain · sesiune și captură]
     O -->|nativ| N[Freefall · decizie vizuală]
-    O -->|agent| H[Hermes Agent · conversație cu Qwen]
+    O -->|agent| H[Hermes Agent · conversație cu Qwen sau Codex]
     N --> G[Brain · politică și buget]
     H --> G
     G -->|permis| X[Executor autorizat]
@@ -35,7 +35,7 @@ flowchart TD
 ## Decizii de proiectare
 
 - [Nucleul](agent-core.md) păstrează obiectivul original și starea execuției. Clientul local controlează accesul la dispozitive.
-- [Motorul de control vizual](planning.md) se alege înainte de autorizare. Freefall nativ este implicit. Hermes Agent folosește Qwen3-VL local.
+- [Motorul de control vizual](planning.md) se alege înainte de autorizare. Freefall nativ este implicit. Ambele motoare acceptă Qwen3-VL local și Codex prin ChatGPT.
 - [Capabilitățile](capabilities.md) descriu ce poate face sesiunea pe sistemul actual. Nucleul nu presupune că orice Linux are KWin.
 - [Execuția](execution.md) poate combina metode diferite de observare, acțiune și verificare. Controlul vizual rămâne selectabil explicit.
 - [Verificarea](verification.md) separă confirmarea trimiterii unei comenzi de dovada rezultatului.

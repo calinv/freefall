@@ -13,10 +13,20 @@ from ..types import Frame
 
 _RUNTIME = Path(__file__).with_name("hermes_runtime.py").resolve()
 _REPLY_TIMEOUT = 180
+CODEX_MODEL = "chatgpt:"
+HERMES_MODELS = {
+    "ollama:qwen3-vl:8b-instruct": "qwen3-vl:8b-instruct",
+    "ollama:qwen3-vl:30b-a3b-instruct": "qwen3-vl:30b-a3b-instruct",
+    CODEX_MODEL: CODEX_MODEL,
+}
 
 
 class Action(Protocol):
     async def __call__(self, line: str, *, plan: list[str] | None = None, goal: str | None = None) -> dict: ...
+
+
+class CodexAuthRequired(Exception):
+    """The isolated Hermes profile needs a ChatGPT login."""
 
 
 class ToolBlocked(Exception):
@@ -47,6 +57,8 @@ async def _reply(process: asyncio.subprocess.Process, request: dict, run_id: str
             raw = await process.stdout.readuntil(b"\n")
             msg = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
             if isinstance(msg, dict) and msg.pop("run_id", None) == run_id:
+                if msg == {"type": "auth_required"} and request.get("model") == CODEX_MODEL:
+                    raise CodexAuthRequired
                 if msg == {"type": "blocked"}:
                     raise ToolBlocked
                 if msg.get("type") == "action" and msg.keys() <= {"type", "line", "plan", "goal"}:
@@ -77,6 +89,7 @@ class HermesTransport:
     def __init__(self):
         self._lock = asyncio.Lock()
         self._closed = False
+        self._model: str | None = None
         self._process: asyncio.subprocess.Process | None = None
         self._home: tempfile.TemporaryDirectory | None = None
         self._active: asyncio.Task | None = None
@@ -85,12 +98,15 @@ class HermesTransport:
         python = Path(os.getenv("FREEFALL_HERMES_PYTHON", ".scratch/hermes-venv/bin/python")).absolute()
         self._home = tempfile.TemporaryDirectory(prefix="freefall-hermes-")
         home = self._home.name
+        env = {"HOME": home, "HERMES_HOME": home, "PYTHON_DOTENV_DISABLED": "1"}
+        if self._model == CODEX_MODEL:
+            env["FREEFALL_HERMES_CODEX_HOME"] = str((Path.home() / ".local/share/freefall/hermes-codex").absolute())
         self._process = await asyncio.create_subprocess_exec(
             str(python),
             "-I",
             str(_RUNTIME),
             cwd=home,
-            env={"HOME": home, "HERMES_HOME": home, "PYTHON_DOTENV_DISABLED": "1"},
+            env=env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
@@ -139,13 +155,17 @@ class HermesTransport:
             request = await action(value, **display)
 
     async def run(self, *, task: str, model: str, limit: int, frame: Frame, action: Action) -> str:
-        if model not in ("qwen3-vl:8b-instruct", "qwen3-vl:30b-a3b-instruct"):
+        if model not in HERMES_MODELS.values():
             raise ValueError("unsupported Hermes model")
         if type(limit) is not int or not 1 <= limit <= 12:
             raise ValueError("invalid Hermes action limit")
         async with self._lock:
             if self._closed:
                 raise RuntimeError("Hermes session closed")
+            if self._model is None:
+                self._model = model
+            elif model != self._model:
+                raise ValueError("cannot change Hermes model within a session")
             request = {"type": "run", "task": task, "model": model, "limit": limit, **observation(frame)}
             self._active = asyncio.create_task(self._exchange(request, action))
             try:

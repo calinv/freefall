@@ -111,3 +111,39 @@ def test_only_local_ollama_allowed():
         worker._local_only("socket.connect", (None, ("127.0.0.1", 80)))
     with pytest.raises(PermissionError):
         worker._local_only("socket.getaddrinfo", ("example.org",))
+
+
+def test_codex_socket_filter_only_accepts_resolved_https_endpoints(monkeypatch):
+    address = ("192.0.2.1", 443)
+    lookup = Mock(return_value=[(0, 0, 0, "", address)])
+    monkeypatch.setattr(worker.socket, "getaddrinfo", lookup)
+    network = worker._CodexNetwork()
+    with pytest.raises(PermissionError):
+        network.audit("socket.connect", (None, address))
+    for endpoint in [("chatgpt.com.example.org", 443), ("auth.openai.com", 80), ("127.0.0.1", 11434)]:
+        with pytest.raises(PermissionError):
+            network.resolve(*endpoint)
+    lookup.assert_not_called()
+    for host in ("auth.openai.com", b"chatgpt.com"):
+        network.resolve(host, 443)
+        network.audit("socket.connect", (None, address))
+    with pytest.raises(PermissionError):
+        network.audit("socket.connect", (None, ("192.0.2.1", 80)))
+    with pytest.raises(PermissionError):
+        network.audit("socket.connect", (None, ("192.0.2.2", 443)))
+
+
+@pytest.mark.parametrize("cloud_worker", [True, False])
+def test_worker_rejects_mismatched_model_before_login(monkeypatch, tmp_path, cloud_worker):
+    monkeypatch.setitem(sys.modules, "run_agent", SimpleNamespace(AIAgent=Mock()))
+    monkeypatch.setitem(sys.modules, "tools.registry", SimpleNamespace(registry=Mock()))
+    options = Mock(side_effect=AssertionError("unexpected sign-in"))
+    monkeypatch.setattr(worker, "_codex_options", options)
+    if cloud_worker:
+        monkeypatch.setenv("FREEFALL_HERMES_CODEX_HOME", str(tmp_path))
+    else:
+        monkeypatch.delenv("FREEFALL_HERMES_CODEX_HOME", raising=False)
+    request = dict(type="run", model="qwen3-vl:8b-instruct" if cloud_worker else "chatgpt:", limit=1)
+    with pytest.raises(ValueError):
+        worker._run(request, Mock())
+    options.assert_not_called()

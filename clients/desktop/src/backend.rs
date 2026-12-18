@@ -35,10 +35,11 @@ use std::{
 
 const QWEN_8B: &str = "ollama:qwen3-vl:8b-instruct";
 const QWEN_30B: &str = "ollama:qwen3-vl:30b-a3b-instruct";
+pub const CHATGPT: &str = "chatgpt:";
 pub const MODELS: [(&str, &str); 3] = [
     ("Qwen3-VL 8B", QWEN_8B),
     ("Qwen3-VL 30B", QWEN_30B),
-    ("Codex · ChatGPT", "chatgpt:"),
+    ("Codex · ChatGPT", CHATGPT),
 ];
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -56,7 +57,7 @@ impl Engine {
     }
 
     pub fn supports(self, provider: &str) -> bool {
-        self != Self::HermesAgent || matches!(provider, QWEN_8B | QWEN_30B)
+        self != Self::HermesAgent || matches!(provider, QWEN_8B | QWEN_30B | CHATGPT)
     }
 }
 
@@ -630,7 +631,7 @@ impl Worker {
     }
     fn run(&self, provider: &str, requests: Receiver<Request>, limit: u8, log_commands: bool) -> Result<(), String> {
         if !self.ctl.engine.supports(provider) {
-            return Err("Hermes Agent necesită Qwen3-VL 8B sau 30B local.".into());
+            return Err("Hermes Agent acceptă Qwen3-VL 8B sau 30B local și Codex · ChatGPT.".into());
         }
         let port = TcpListener::bind(("127.0.0.1", 0))
             .and_then(|l| l.local_addr())
@@ -839,13 +840,14 @@ fn exhausted_budgets_block_success_messages() {
 }
 
 #[test]
-fn session_engines_restrict_hermes_to_local_models() {
+fn session_engines_restrict_hermes_to_supported_models() {
     assert_eq!(Engine::default().env_value(), "0");
     assert_eq!(Engine::HermesAgent.env_value(), "agent");
     assert!(Engine::HermesAgent.supports("ollama:qwen3-vl:8b-instruct"));
     assert!(Engine::HermesAgent.supports("ollama:qwen3-vl:30b-a3b-instruct"));
     assert!(!Engine::HermesAgent.supports("ollama:other"));
-    assert!(!Engine::HermesAgent.supports("chatgpt:"));
+    assert!(Engine::HermesAgent.supports("chatgpt:"));
+    assert!(!Engine::HermesAgent.supports("chatgpt:other"));
     assert!(Engine::Freefall.supports("chatgpt:"));
 }
 

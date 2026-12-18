@@ -11,7 +11,7 @@ from ..redact import redact
 from ..tasks.execution import Execution
 from .conditional import ConditionalInput
 from .dispatch import SessionExecutor
-from .hermes_transport import ToolBlocked, observation
+from .hermes_transport import CODEX_MODEL, HERMES_MODELS, CodexAuthRequired, ToolBlocked, observation
 
 
 class _Stopped(Exception):
@@ -26,6 +26,7 @@ class AgentSessionBrain(SessionExecutor):
     def __init__(self, *args, agent, **kwargs):
         super().__init__(*args, **kwargs)
         self.agent = agent
+        self._agent_model = HERMES_MODELS[self.executor.s.cfg.provider]
         self.executor.focus_current = self._focus_current
         self._after_input = None
         self._previous_click = None
@@ -244,7 +245,7 @@ class AgentSessionBrain(SessionExecutor):
             self._request_t = self.clock.now()
             summary = await self.agent.run(
                 task=task,
-                model=self.executor.s.cfg.provider.removeprefix("ollama:"),
+                model=self._agent_model,
                 limit=self.cfg.visual_limit,
                 frame=self._frame,
                 action=self._action,
@@ -257,13 +258,16 @@ class AgentSessionBrain(SessionExecutor):
             return RunResult("unverified", error="Hermes a cerut repetat aceeași acțiune. Am blocat repetările.")
         except ToolBlocked:
             return RunResult("unverified", error="Ultima acțiune cerută de Hermes a fost blocată.")
+        except CodexAuthRequired:
+            return RunResult("error", error="Pentru autentificarea în ChatGPT, rulează scripts/login-hermes-codex.sh.")
         except FileNotFoundError:
             return RunResult("error", error="Verifică instalarea Hermes și FREEFALL_HERMES_PYTHON.")
         except TimeoutError:
             return RunResult("timeout")
         except Exception as exc:
             self.visual_log(f"Hermes Agent · {type(exc).__name__}")
-            return RunResult("error", error="Conversația cu Hermes Agent s-a întrerupt. Verifică Hermes și Ollama.")
+            backend = "Codex" if self._agent_model == CODEX_MODEL else "Ollama"
+            return RunResult("error", error=f"Conversația cu Hermes Agent s-a întrerupt. Verifică Hermes și {backend}.")
         if self._blocked or self._typing_pending:
             return RunResult("unverified", error="Ultima acțiune cerută de Hermes a fost blocată.")
         printable = "".join(c if c.isprintable() else " " for c in summary)

@@ -6,6 +6,10 @@
 
 > Recenziile istorice care menționează planificarea sau revizuirea pașilor prin Hermes descriu prototipul retras. Rezultatele respective nu evaluează [Hermes Agent](planning.md).
 
+## Selecția modelului și conversația Hermes prin Codex
+
+Am verificat că profilul local pornește implicit și rămâne local la eroare. Selecția explicită Codex cu Hermes cere autentificare separată înainte de partajare. În proba offline am folosit Hermes 1.0.7 cu un profil temporar, autentificare simulată și răspunsuri HTTP simulate. Am verificat captura inițială, un apel al instrumentului Freefall, captura următoare și răspunsul final. Profilul izolat poate porni fără informații despre suportul vizual al modelului. Adaptorul trimite imaginile direct modelului selectat și dezactivează acțiunile paralele. Rămâne [proba pe desktop cu abonamentul real](../test-desktop-kde.md#probe-opționale).
+
 ## Tastarea prin Hermes și jurnalul de diagnostic
 
 Am verificat că agentul poate transmite separat textul și poziția cursorului. Testele acoperă blocarea coordonatelor adăugate la text, păstrarea numerelor cerute explicit, numărarea caracterelor, rotația fișierelor și reluarea jurnalizării după o eroare. Jurnalul original era incomplet, deci nu putem stabili unde s-a dat ultimul clic din acea sesiune.

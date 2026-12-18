@@ -1,5 +1,5 @@
 use crate::{
-    backend::{Engine, Event, Kind, MODELS, Question, Request, RunMode, Session, Task},
+    backend::{CHATGPT, Engine, Event, Kind, MODELS, Question, Request, RunMode, Session, Task},
     platform::{Recording, bridge},
     screens::Selection,
     timeline::{Step, Timeline},
@@ -282,6 +282,13 @@ pub struct App {
     focus: bool,
 }
 impl App {
+    fn cloud_notice(&self) -> Option<&'static str> {
+        (MODELS[self.model].1 == CHATGPT).then_some(match self.engine {
+            Engine::Freefall => "Codex va trimite capturile, comenzile și textul aplicațiilor către OpenAI prin contul ChatGPT.",
+            Engine::HermesAgent => "Hermes trimite capturile de ecran, comenzile și textul aplicațiilor către OpenAI prin Codex, folosind abonamentul ChatGPT.",
+        })
+    }
+
     pub fn new(ctx: &Context) -> Self {
         let mut app = Self::initial(ctx);
         app.refresh(ctx);
@@ -380,6 +387,17 @@ impl App {
                 if !std::path::Path::new(&python).is_file() {
                     self.status(
                         "Hermes lipsește. Rulează scripts/install-hermes.sh sau dezactivează Hermes.",
+                        true,
+                    );
+                    return;
+                }
+                if MODELS[self.model].1 == CHATGPT
+                    && !std::env::var_os("HOME")
+                        .map(std::path::PathBuf::from)
+                        .is_some_and(|home| home.join(".local/share/freefall/hermes-codex/auth.json").is_file())
+                {
+                    self.status(
+                        "Conectează Hermes la ChatGPT înainte de partajare. Rulează scripts/login-hermes-codex.sh în terminal.",
                         true,
                     );
                     return;
@@ -1010,7 +1028,7 @@ impl App {
                     ui.selectable_value(&mut self.engine, Engine::HermesAgent, "Hermes Agent");
                 })
                 .response
-                .on_disabled_hover_text("Alege Qwen3-VL 8B sau 30B local.");
+                .on_disabled_hover_text("Alege Qwen3-VL 8B sau 30B local ori Codex · ChatGPT.");
             });
         })
         .response
@@ -1018,8 +1036,13 @@ impl App {
         if self.session.is_none() && self.engine == Engine::HermesAgent {
             caption(
                 ui,
-                "Hermes folosește textul și capturile cu Qwen local pe durata sesiunii.",
+                self.cloud_notice()
+                    .unwrap_or("Hermes folosește textul și capturile cu Qwen local pe durata sesiunii."),
             );
+            if MODELS[self.model].1 == CHATGPT {
+                caption(ui, "Prima conectare · rulează în terminal");
+                ui.add(Label::new("scripts/login-hermes-codex.sh").selectable(true));
+            }
         }
         ui.separator();
         if let Some((request, plan)) = self.timeline.plan() {
@@ -1386,7 +1409,7 @@ impl App {
             })
             .response
             .on_disabled_hover_text("Oprește partajarea pentru a schimba limita.");
-            let provider = if self.model == 2 {
+            let provider = if self.cloud_notice().is_some() {
                 "OpenAI prin Codex · ecran și comenzi trimise în cloud"
             } else {
                 "Ollama local · zona aleasă"
@@ -1426,6 +1449,7 @@ impl App {
             return;
         }
         let control = q.kind == Kind::Control;
+        let cloud_notice = self.cloud_notice();
         let mut answer = None;
         Modal::new(Id::new("consent")).frame(panel().inner_margin(24).corner_radius(12.)).show(ctx,|ui|{
             ui.set_width(490.);
@@ -1448,8 +1472,8 @@ impl App {
                     if self.log_commands {
                         log_notice(ui);
                     }
-                    if self.model==2{
-                        ui.colored_label(GOLD,"Codex va trimite capturile, comenzile și textul aplicațiilor către OpenAI prin contul ChatGPT.");
+                    if let Some(notice) = cloud_notice {
+                        ui.colored_label(GOLD, notice);
                     }
                     ui.label("Pe Wayland confirmă accesul și scurtătura de oprire. Pe X11 apasă Esc de două ori pentru oprire de urgență.");
                 });
@@ -1656,6 +1680,19 @@ fn brain_gets_only_app_ids_and_the_pinned_index() {
     assert_eq!(local_choice(reply.clone(), &catalog).unwrap().unwrap()["window"], win);
     reply.index = Some(2);
     assert!(local_choice(reply, &catalog).is_err());
+}
+
+#[test]
+fn hermes_cloud_notice_requires_explicit_codex_selection() {
+    let mut app = App::initial(&Context::default());
+    app.engine = Engine::HermesAgent;
+    assert_eq!(MODELS[app.model].1, "ollama:qwen3-vl:8b-instruct");
+    assert!(app.cloud_notice().is_none());
+    app.model = MODELS.iter().position(|(_, provider)| *provider == "chatgpt:").unwrap();
+    let notice = app.cloud_notice().unwrap();
+    for term in ["Hermes", "capturile", "comenzile", "OpenAI", "abonamentul ChatGPT"] {
+        assert!(notice.contains(term));
+    }
 }
 
 #[test]

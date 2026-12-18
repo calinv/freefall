@@ -7,8 +7,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from brain_host import as_brain_host
+from freefall.config import Config
 from freefall.brain.loop import REFUSED_TURNS_LIMIT
-from freefall.server.hermes_transport import HermesTransport
+from freefall.server.hermes_transport import CodexAuthRequired, HermesTransport
 from test_interactive_agent import VISUAL, browser_step
 from test_server import ack, client, send, until
 from test_settle_race import frame
@@ -341,11 +342,15 @@ def test_native_shortcut_never_invokes_agent(peer, monkeypatch):
     ("provider", "fields"),
     [
         (f"ollama:{MODEL}", {}),
+        ("chatgpt:", {}),
+        ("chatgpt:other", {"visual_action_limit": 1}),
+        ("codex:", {"visual_action_limit": 1}),
+        ("ollama:chatgpt:", {"visual_action_limit": 1}),
         ("ollama:other", {"visual_action_limit": 1}),
         ("openai:other", {"visual_action_limit": 1}),
     ],
 )
-def test_agent_requires_local_profile_and_explicit_budget(agent, provider, fields):
+def test_agent_requires_supported_profile_and_explicit_budget(agent, provider, fields):
     async def run():
         async with desktop() as (ws, session):
             session.cfg.provider = provider
@@ -412,5 +417,39 @@ def test_observation_zoom_and_unsupported_input_do_not_post(agent):
             assert [r["remaining"] for r in results] == [1, 1, 1, 1]
             assert results[1]["zoom"] != results[1]["image"]
             assert [r["status"] for r in results] == ["ok", "ok", "blocked", "blocked"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "failure,hint",
+    [(CodexAuthRequired(), "scripts/login-hermes-codex.sh"), (RuntimeError("private"), "Codex")],
+)
+def test_codex_errors_never_fall_back_to_native(agent, monkeypatch, failure, hint):
+    monkeypatch.setattr("test_server.Config", lambda **kw: Config(**(kw | {"provider": "chatgpt:"})))
+    agent.side_effect = failure
+
+    async def run():
+        async with client(**VISUAL) as (ws, session):
+            assert session.warming is None
+            await send(ws, "input.text.append", text="press ctrl+t", visual_action_limit=1)
+            message = (await until(ws, "error"))["message"]
+            assert hint in message and "Ollama" not in message and "private" not in message
+            await until(ws, "task.updated", state="stopped")
+            agent.assert_awaited_once()
+            assert agent.await_args.kwargs["model"] == "chatgpt:"
+
+    asyncio.run(run())
+
+
+def test_hermes_codex_without_visual_consent_never_warms_or_plans(agent, monkeypatch):
+    monkeypatch.setattr("test_server.Config", lambda **kw: Config(**(kw | {"provider": "chatgpt:"})))
+
+    async def run():
+        async with client(platform="linux") as (ws, session):
+            assert session.warming is None
+            await send(ws, "input.text.append", text="Describe this window")
+            await until(ws, "error")
+            agent.assert_not_awaited()
 
     asyncio.run(run())
