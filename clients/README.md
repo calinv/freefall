@@ -203,6 +203,15 @@ effect on the next screenshot. Its description is a model assessment.
 The client posts the approved coordinates without application-specific
 corrections. Choose step mode to review inputs on unfamiliar interfaces.
 
+For a simple conditional request such as “If notifications are on,
+disable them”, Brain allows at most one left click or key command across
+all visible controls. Qwen first compares the action offered by the
+visible control with the requested action in a separate read-only turn.
+Ambiguous comparisons stop the request without input. Command-only
+providers evaluate the condition in the planner. After input the model
+can only report the result or ask for help. The next request receives
+the normal action budget.
+
 `Minimizează fereastra Kate` and `Minimizează fereastra` use KWin to
 minimize a named or selected window and check its state. This works
 without locating a title bar button. A subsequent command inside that
@@ -253,7 +262,8 @@ All milestones share the original action limit. Stop sharing to change
 the planner. The checkbox resets when the session ends.
 
 Direct shortcuts, local window selection, constrained browser navigation,
-single-field text entry and hover-only requests keep their existing execution paths.
+single-field text entry, simple conditional actions and hover-only requests
+keep their existing execution paths.
 Other visual requests start with a plan of up to eight milestones. If planning
 fails, Freefall stops the request before posting input. It never grants
 Hermes access to the general Freefall MCP server.

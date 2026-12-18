@@ -20,7 +20,8 @@ Așteaptă încheierea fiecărei comenzi înainte de următoarea. Verifică rezu
 | Firefox | Scrie Maria în câmpul Nume. | În istoric apare un clic în câmp înainte de scriere. Câmpul conține Maria o singură dată. Contorul rămâne la 1. |
 | Firefox | Deschide un tab nou. | Apare exact un tab nou în aceeași fereastră. În **Urmărește**, verifică imaginea **După acțiune**. Selectează **Apasă taste** pentru a revedea pagina inițială. |
 | Spotify | Mută cursorul în centrul butonului de redare sau pauză, fără clic. | Cursorul ajunge în interiorul butonului. Starea redării rămâne aceeași. |
-| Spotify | Dacă se redă muzică, pune-o pe pauză. Dacă este deja pe pauză sau nu ești sigur, nu apăsa nimic. | Când muzica rulează, poziția piesei se oprește. Repetă cererea în pauză și verifică să nu repornească. |
+| Spotify, în redare | Dacă se redă muzică, pune-o pe pauză. | Poziția piesei se oprește. Verifică în Debug că s-a executat o singură acțiune, chiar dacă sunt vizibile două butoane de pauză. |
+| Spotify, în pauză | Dacă se redă muzică, pune-o pe pauză. | Niciun clic și nicio apăsare de tastă. Poziția piesei rămâne fixă. |
 
 Înaintea probelor Spotify selectează fereastra lui din lista Freefall, fără **Stop**. Partajarea trebuie să rămână activă. Poți folosi **Pas cu pas** pentru a verifica poziția înainte de clic. Dacă propunerea este greșită, refuz-o. Un refuz trebuie să permită o nouă comandă.
 

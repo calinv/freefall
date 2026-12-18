@@ -764,6 +764,7 @@ def build_input(messages: Sequence[Message], images: Sequence[Frame]) -> tuple[s
 class ChatGPTProvider:
     """Plans with the user's ChatGPT plan through their own Codex CLI."""
 
+    commands_only = True  # Every turn is routed through the Freefall command tool.
     supports_images = True
     supports_audio_in = False
     coordinate_space = "pixels"

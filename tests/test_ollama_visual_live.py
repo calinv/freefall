@@ -189,3 +189,72 @@ def test_hover_plus_without_visible_cursor(monkeypatch, local_model):
                         return
 
     asyncio.run(run())
+
+
+def transport_screen(playing):
+    """Two far-apart controls reflecting the same state, with no cursor."""
+    image = Image.new("RGB", (960, 540), "#171717")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 445, 960, 540), "#080808")
+    draw.text((96, 110), "Mix", font=ImageFont.truetype("DejaVuSans.ttf", 52), fill="white")
+    for x, y, color in [(210, 225, "#45dc82"), (480, 485, "white")]:
+        draw.ellipse((x - 30, y - 30, x + 30, y + 30), fill=color)
+        if playing:
+            for offset in (-9, 3):
+                draw.rectangle((x + offset, y - 11, x + offset + 6, y + 11), "black")
+        else:
+            draw.polygon([(x - 7, y - 12), (x + 12, y), (x - 7, y + 12)], "black")
+    buf = io.BytesIO()
+    image.save(buf, "JPEG")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("playing", [True, False])
+def test_conditional_shared_controls(monkeypatch, local_model, playing):
+    from test_conditional_input import MUSIC
+
+    as_brain_host(monkeypatch, "linux")
+    monkeypatch.setenv("FREEFALL_HERMES", "0")
+    monkeypatch.setenv("FREEFALL_QWEN_TOOLS", "1")
+    model = OpenAICompatibleProvider(local_model, None, "http://127.0.0.1:11434/v1", vendor="ollama", think_off=True)
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
+
+    async def run():
+        async with client(**VISUAL, confirmations=False) as (ws, session):
+            session.cfg.provider = model.name
+            session.cfg.decider = "local"
+            session.cfg.stt_language = "ro"
+
+            async def show(seq, active):
+                await ws.send(HEADER.pack(1, float(seq), seq) + transport_screen(active))
+                await send(ws, "media.frame.meta", seq=seq, display=7, captured=float(seq))
+
+            await show(18, playing)
+            await send(ws, "input.text.append", text=MUSIC, visual_action_limit=6)
+            changed = False
+            async with asyncio.timeout(60):
+                while True:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    assert kind not in ("error", "confirm.request"), data
+                    if kind == "computer.commands":
+                        (cmd,) = data["cmds"]
+                        line = cmd["line"]
+                        if line.startswith("done "):
+                            await ack(ws, cmd)
+                            continue
+                        assert playing and not changed, line
+                        if line != "press space":
+                            verb, x, y, button = line.split()
+                            assert verb == "click" and button == "left"
+                            assert any(
+                                (int(x) - a) ** 2 + (int(y) - b) ** 2 <= 30**2 for a, b in [(210, 225), (480, 485)]
+                            )
+                        changed = True
+                        await ack(ws, cmd)
+                        await show(19, False)
+                    if kind == "task.updated" and data["state"] in ("done", "stopped"):
+                        assert data["state"] == "done" and changed == playing
+                        return
+
+    asyncio.run(run())

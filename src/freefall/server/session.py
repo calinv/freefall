@@ -1294,7 +1294,6 @@ class Session:
                 # no-progress limit in model turns. Interleaved empty replies
                 # must not consume the turn needed to verify the last action.
                 b.cfg.max_turns = max(b.cfg.max_turns, (visual_limit + 1) * REFUSED_TURNS_LIMIT)
-            b.hints.append(f"Limit: {visual_limit} actions. Only the next command runs this turn.")
         if element_request is not None:
             b.element_request = element_request
             b.cfg.early_done_threshold = None

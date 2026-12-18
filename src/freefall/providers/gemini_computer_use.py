@@ -413,6 +413,7 @@ def build_payload(
 class GeminiComputerUseProvider:
     """Provider that drives a Gemini Computer Use model and emits command lines."""
 
+    commands_only = True  # Even plain text is converted to a say command.
     supports_images = True
     supports_audio_in = False
     coordinate_space = "pixels"  # denormalizes the 0-999 grid itself before emitting lines

@@ -22,7 +22,13 @@ Pentru fiecare pas alegem separat cum observăm ținta, cum acționăm și cum v
 
 [Starea cererii](../../src/freefall/tasks/execution.py) urmărește bugetul și observația în așteptare. [Regulile de input](../../src/freefall/server/interactive.py) restrâng cererile explicite, de exemplu mișcarea cursorului fără clic sau introducerea unei adrese autorizate. [Dispecerul](../../src/freefall/server/dispatch.py) aplică restricțiile și păstrează mecanismul de siguranță.
 
-Un comutator poate afișa acțiunea disponibilă în locul stării curente. Modelul trebuie să verifice starea înainte și după interacțiune. Repetarea imediată a aceleiași comenzi este blocată în modul vizual. Două coordonate diferite pot indica același control, deci această regulă singură nu dovedește că un comutator a fost acționat o singură dată.
+## Schimbare condiționată de starea vizibilă
+
+Două butoane diferite pot controla aceeași stare. Pentru cererile vizuale simple care încep cu „Dacă”, „Doar dacă”, „If” sau „Only if”, Brain permite cel mult un clic stânga simplu sau o comandă de tastatură, indiferent de coordonate. Secvențele explicite marcate cu „apoi”, „pe urmă”, „and then” sau expresii echivalente recunoscute rămân la planificatorul obișnuit. Limita se aplică unei singure cereri.
+
+Cu Qwen, Brain cere mai întâi modelului o comparație între acțiunea oferită de pictogramă și cea cerută. Această etapă consumă o tură și nu poate trimite comenzi. Dacă butonul oferă deja acțiunea inversă, Brain lasă starea intactă. O comparație ambiguă, contradictorie sau incompletă oprește cererea fără input. Furnizorii care emit exclusiv comenzi fac evaluarea inițială în turul de planificare.
+
+După input, Brain cere o imagine nouă și acceptă numai răspunsul final sau o întrebare. O imagine neschimbată în modul vizual sau două propuneri inutilizabile la verificare duc la un rezultat neconfirmat. O schimbare în altă parte a imaginii poate induce modelul în eroare. Limita de input rămâne valabilă chiar și atunci.
 
 ## Scriere într-un câmp numit
 

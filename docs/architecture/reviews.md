@@ -35,3 +35,11 @@ Clientul a afișat pagina inițială după apăsarea tastelor. O comandă direct
 În Debug și Pas cu pas, clientul reutilizează o captură de după ultimul input. Dacă lipsește ori a sosit prea repede, așteaptă până la 250 ms de la confirmarea inputului, verifică din nou fereastra și cere o singură captură înainte de a readuce Freefall în prim-plan. O cerere cu verificare AT-SPI folosește cadrul verificării. Modul Auto rămâne neschimbat.
 
 Testele simulează Ctrl+T, afișarea noului cadru și revenirea la cel inițial. Am verificat și selecția manuală, expirarea cadrelor, refuzul și trecerea la altă cerere. Aplicațiile lente pot afișa o stare intermediară. Rămâne de verificat pe KDE ce imagine livrează PipeWire după deschiderea unui tab.
+
+## Firefox și Spotify · focusul câmpului și comutatoarele cu mai multe butoane
+
+Am revizuit împreună cele două [reguli de execuție](execution.md). Scrierea într-un câmp numit are nevoie de două acțiuni separate de o observație. Schimbarea condiționată a unei stări permite cel mult una. În proba Spotify, două clicuri la coordonate diferite au trecut de filtrul de duplicate. Al doilea a anulat efectul primului. Acum Brain limitează întreaga cerere inclusiv când modelul schimbă butonul sau propune o tastă.
+
+În prima probă cu un player simulat aflat deja în pauză, Qwen 8B a propus uneori un clic. Am separat citirea pictogramelor de alegerea acțiunii. Am verificat din nou ambele stări inițiale, inclusiv cazul cu două butoane care reflectă aceeași stare. Pentru furnizorii care emit doar comenzi, am testat cu un model simulat că limita se păstrează și fără citirea separată.
+
+Au trecut 595 de teste automate și nouă probe cu Qwen 8B local. Rămân de verificat pe [desktopul KDE](../test-desktop-kde.md) recunoașterea pictogramelor reale și focusul indicat de Firefox. O schimbare vizibilă în altă zonă poate induce în eroare verificarea vizuală.

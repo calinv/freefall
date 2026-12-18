@@ -21,7 +21,7 @@ from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.execution import EvidenceSource, Execution
 from ..tasks.routines import Recording
 from ..capture.ring import shows_after
-from .interactive import ElementRequest, FieldEntry, InputPolicy, PointerOnly, input_policy
+from .interactive import ConditionalAction, ElementRequest, FieldEntry, InputPolicy, PointerOnly, input_policy
 from .visual_plan import accepts_evidence, milestone_hint, planner_model, request_plan, request_revision
 
 
@@ -436,6 +436,7 @@ class SessionBrain(Brain):
         self._empty_proposals = 0
         self._revision_attempted = False
         self._prior_inputs = []
+        self._verification_failure = None
         if isinstance(self.executor, WireSink):
             self.executor.counts_as_action = self.counts_as_action
             self.executor.stopping = self._stopping
@@ -578,6 +579,8 @@ class SessionBrain(Brain):
                 self._not_run(cmd)
                 timing.extra["skipped"] = True
                 reason = "tail" if self._discard_tail else self.policy.reason if outside_policy else "unsupported"
+                if not self._discard_tail and isinstance(self.policy, ConditionalAction) and self.visual_count:
+                    reason = "limit"
                 await self._trace(cmd, timing, frame, reason=reason)
                 if not self._discard_tail:
                     self._visual_skip = (
@@ -813,8 +816,39 @@ class SessionBrain(Brain):
                 await self.report(t)
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
+    @property
+    def _needs_inspection(self):
+        return isinstance(self.policy, ConditionalAction) and not getattr(self.provider, "commands_only", False)
+
+    async def _inspect_condition(self):
+        # A separate, budgeted turn under the acting lock. Its output never
+        # enters the command parser. Command-only providers check in the
+        # planner itself, with the same hard limit on physical actions.
+        frame = self.ring.newest()
+        if frame is None or self.executor.s.frame_hold(frame) is not None or self._stopping():
+            self.killswitch.trigger("no current screenshot for condition")
+            return 0, True
+        try:
+            relation = await ConditionalAction.inspect(self.provider, self.task, frame, self.cfg.max_tokens)
+        except Exception:
+            self._model_failed = True
+            raise
+        self.visual_log(f"visual turn 1 · condition review {relation} · frame #{frame.seq}")
+        if self._stopping() or self.executor.s.frame_hold(frame) is not None:
+            self.killswitch.trigger("condition review interrupted")
+        elif relation == "opposite":
+            self._done_summary = "No input sent. The visible control offers the opposite action."
+            self.evidence_only = True
+            await self.executor.s.emit("say", text="Butonul pare să ofere acțiunea inversă. Nu am apăsat nimic.")
+        elif relation != "same":
+            self._verification_failure = "Nu pot identifica sigur acțiunea disponibilă. Nu am trimis nicio comandă."
+            self.killswitch.trigger(self._verification_failure)
+        return 0, self.killswitch.stopped
+
     async def _turn(self, turn):
         self._discard_tail = False
+        if turn == 1 and self._needs_inspection:
+            return await self._inspect_condition()
         # Spend the final retry checking the outcome without allowing a
         # different click on the same toggle. No extra model turn or input.
         self.review_only = self.evidence_only or (
@@ -893,7 +927,13 @@ class SessionBrain(Brain):
                     return result
                 self.visual_idle_turns += 1
                 self.visual_log(f"visual turn {turn} · {reason} · {self.visual_count}/{self.cfg.visual_limit} actions")
-                if self.visual_idle_turns >= REFUSED_TURNS_LIMIT:
+                if isinstance(self.policy, ConditionalAction) and self.visual_count and self.visual_idle_turns >= 2:
+                    # Permit one correction of a malformed review, never a second input.
+                    self._verification_failure = (
+                        "Acțiunea a fost trimisă o singură dată. Nu am putut confirma rezultatul."
+                    )
+                    self.killswitch.trigger(self._verification_failure)
+                elif self.visual_idle_turns >= REFUSED_TURNS_LIMIT:
                     self.killswitch.trigger(f"no progress for {self.visual_idle_turns} visual turns ({reason})")
         if not self._turn_mutated or not self._last_mutating_cmd or self._stopping():
             return result
@@ -923,6 +963,11 @@ class SessionBrain(Brain):
                     # fresh frame can omit the cursor entirely. Replanning
                     # cannot establish whether the chosen point was correct.
                     self._done_summary = "Pointer move acknowledged. Target identity not verified."
+                    return result
+                if isinstance(self.policy, ConditionalAction):
+                    if not self.visual_verify and await self.screen_moved() is not True:
+                        self._verification_failure = "Nu am observat o schimbare vizibilă. Nu am repetat acțiunea."
+                        self.killswitch.trigger(self._verification_failure)
                     return result
                 if isinstance(self.policy, FieldEntry):
                     # The normal settle check covers clicks, but a successful
@@ -996,6 +1041,11 @@ class SessionBrain(Brain):
     async def _verify_result(self, result: RunResult) -> None:
         # Keep the acting lock through the final client check. No planner
         # retry, even if an action was accepted but its effect is uncertain.
+        if self._verification_failure and result.status == "stopped":
+            result.status = "unverified"
+            result.error = self._verification_failure
+            result.summary = ""
+            return
         if self.visual_verify and result.status in {"done", "asked"}:
             if result.status != "done" or not self.visual_count or not await self.executor.s.verify_visual(self):
                 result.status = "unverified"
@@ -1018,8 +1068,14 @@ class SessionBrain(Brain):
                 return RunResult("stopped", summary=str(exc))
             if self.policy:
                 needed = self.policy.minimum_actions
-                if self.cfg.visual_limit < needed or self.cfg.max_turns < needed + 1:
-                    return RunResult("stopped", summary=f"request needs {needed} actions and a verification turn")
+                turns = needed + 1 + int(self._needs_inspection)
+                if self.cfg.visual_limit < needed or self.cfg.max_turns < turns:
+                    return RunResult("stopped", summary=f"request needs {needed} actions and {turns} turns")
+            if isinstance(self.policy, ConditionalAction):
+                # This Brain belongs to one request. The next task keeps the
+                # session's configured budget. Exhaustion selects read-only review.
+                self.cfg.visual_limit = 1
+            self.hints.append(f"Limit: {self.cfg.visual_limit} actions. Only the next command runs this turn.")
         milestones = ()
         # Leave narrowly constrained, deterministic paths intact. Hermes has
         # no command channel and cannot grant another action budget.
