@@ -23,7 +23,8 @@ from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
-from ..brain.loop import REFUSED_STUCK
+from ..brain.desktop import resolve_desktop
+from ..brain.loop import REFUSED_STUCK, REFUSED_TURNS_LIMIT
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
@@ -41,7 +42,9 @@ from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
+from .command_log import log_command
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .interactive import ElementRequest, visual_shortcut
 from . import routines
 
 HEADER = struct.Struct(">BdI")
@@ -501,6 +504,12 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            **(
+                {"element_actions": True}
+                if self.platform == "linux" and self.mode == "background" and self.private_capture
+                else {}
+            ),
+            **({"visual_actions": True} if self.visual_session else {}),
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
@@ -790,7 +799,22 @@ class Session:
                 early, self.early = self.early, None
                 self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
                 self.audio.clear()
+            case "visual.resolve":
+                if not self.visual_session:
+                    raise ValueError("invalid desktop session")
+                self.idle()
+                choice = resolve_desktop(d)
+                log_command(
+                    session_id=self.id,
+                    request_id=d["request_id"],
+                    action=choice["action"],
+                    provider=self.cfg.provider,
+                    text=d["text"],
+                )
+                await self.emit("visual.resolved", request_id=d["request_id"], **choice)
             case "input.text.append":
+                if "visual_browser" in d and ("visual_action_limit" not in d or type(d["visual_browser"]) is not bool):
+                    raise ValueError("invalid visual browser request")
                 replay = d.get("replay", False)
                 if not isinstance(replay, bool):
                     raise ValueError("invalid replay flag")
@@ -802,7 +826,45 @@ class Session:
                     required and (replay or spoken or not routines.match(self.routines, d["text"], exact=True))
                 ):
                     raise ValueError("unknown routine")
-                if spoken:
+                if "visual_action_limit" in d:
+                    limit = d["visual_action_limit"]
+                    if (
+                        not self.visual_session
+                        or type(limit) is not int
+                        or not 1 <= limit <= 12
+                        or replay
+                        or spoken
+                        or required
+                        or "element_action_limit" in d
+                    ):
+                        raise ValueError("invalid visual request")
+                    self.request_pointer = None
+                    browser = d.get("visual_browser", False)
+                    task = await self.start(d["text"], user=True, visual_limit=limit, visual_browser=browser)
+                    log_command(
+                        session_id=self.id,
+                        task_id=task["task_id"],
+                        provider=self.cfg.provider,
+                        visual_action_limit=limit,
+                        visual_browser=browser,
+                        text=d["text"],
+                    )
+                elif "element_action_limit" in d:
+                    limit = d["element_action_limit"]
+                    if (
+                        type(limit) is not int
+                        or not 1 <= limit <= 12
+                        or replay
+                        or spoken
+                        or required
+                        or self.platform != "linux"
+                        or self.mode != "background"
+                        or not self.private_capture
+                    ):
+                        raise ValueError("invalid private element request")
+                    self.request_pointer = None
+                    await self.start(d["text"], user=True, element_request=ElementRequest.parse(d["text"], limit))
+                elif spoken:
                     # The app's on-device transcript of the push to talk this
                     # brain could not transcribe (`speech_fallback`): handled
                     # as speech, with the pointer from its input.audio.end.
@@ -967,6 +1029,18 @@ class Session:
                 self._published_tasks[t.id] = version
 
     @property
+    def visual_session(self):
+        return (
+            self.owner
+            and self.consent
+            and self.platform == "linux"
+            and self.mode == "drive"
+            and self.capture_mode == "screen"
+            and not self.target_app
+            and not self.local
+        )
+
+    @property
     def private_capture(self):
         """Frames show only the target app's windows (Private mode)."""
         return bool(self.target_app) and self.capture_mode == "app" and not self.local
@@ -996,6 +1070,7 @@ class Session:
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
+            visual_log=log,
             provider=model or get_provider(provider or cfg.provider, cfg),
             decider=decision,
             ring=self.ring,
@@ -1093,7 +1168,18 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def start(
+        self,
+        text,
+        mode=None,
+        provider=None,
+        decider=None,
+        key=None,
+        user=False,
+        element_request=None,
+        visual_limit=None,
+        visual_browser=False,
+    ):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
@@ -1102,7 +1188,9 @@ class Session:
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
         routine = None
-        if user and key is None and provider is None:
+        if visual_limit is not None and (intent := visual_shortcut(text)) is not None:
+            return self.start_instant(text, intent, mode, decider, user=user)
+        if user and key is None and provider is None and element_request is None and visual_limit is None:
             routine = routines.match(self.routines, text)
             if routine and (
                 not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
@@ -1111,7 +1199,7 @@ class Session:
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
-        if routine is None and key is None and provider is None:
+        if routine is None and key is None and provider is None and element_request is None and visual_limit is None:
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
@@ -1133,6 +1221,22 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        if visual_limit is not None:
+            b.cfg.visual_limit = visual_limit
+            b.visual_browser = visual_browser
+            b.cfg.early_done_threshold = None
+            if not self.cfg.max_turns:
+                # Each action and the final observation can take up to the
+                # no-progress limit in model turns. Interleaved empty replies
+                # must not consume the turn needed to verify the last action.
+                b.cfg.max_turns = max(b.cfg.max_turns, (visual_limit + 1) * REFUSED_TURNS_LIMIT)
+            b.hints.append(f"Limit: {visual_limit} actions. Only the next command runs this turn.")
+        if element_request is not None:
+            b.element_request = element_request
+            b.cfg.early_done_threshold = None
+            if not self.cfg.max_turns:
+                b.cfg.max_turns = max(b.cfg.max_turns, element_request.limit + 1)
+            b.hints.append(element_request.hint())
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -1355,6 +1459,7 @@ class Session:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
+                b.trace_source = "instant"
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")

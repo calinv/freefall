@@ -3,6 +3,7 @@
 import base64
 import math
 import os
+import re
 import uuid
 from contextlib import suppress
 from io import BytesIO
@@ -11,7 +12,7 @@ from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..brain.loop import REFUSED_TURNS_LIMIT, STOPPED_BEFORE_SEND, Brain, RunResult
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
@@ -19,6 +20,10 @@ from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
+from ..capture.ring import shows_after
+from .interactive import BrowserNavigation, ElementRequest
+from .media_button import locate_media_button
+from .visual_plan import VisualPlan, request_plan
 
 
 def target(cmd, frame):
@@ -265,6 +270,7 @@ class WireSink(Executor):
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
         self.clipboard_said = False
+        self.counts_as_action = lambda cmd: cmd.verb in MUTATING
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
         self.stopping = lambda: False
@@ -330,7 +336,7 @@ class WireSink(Executor):
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
-        if cmd.verb in MUTATING:
+        if self.counts_as_action(cmd):
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))
             s.action_times.append(
@@ -412,13 +418,26 @@ def client_to_session(at, frame):
 
 
 class SessionBrain(Brain):
+    visual_plan: VisualPlan | None = None
+    evidence_only = False
+    element_request: ElementRequest | None = None
+    visual_browser = False
+    navigation: BrowserNavigation | None = None
+    visual_idle_turns = 0
+    visual_count = 0
+    last_visual = None
+    pause_only = False
+    hover_only = False
+    review_only = False
     recording: Recording | None = None
     _recoveries = 0
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, visual_log, **kwargs):
         super().__init__(*args, **kwargs)
+        self.visual_log = visual_log
         if isinstance(self.executor, WireSink):
+            self.executor.counts_as_action = self.counts_as_action
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
 
@@ -501,23 +520,199 @@ class SessionBrain(Brain):
             el["dialog"] = context
         return el
 
+    def ground_command(self, cmd, frame):
+        if not self.pause_only or cmd.verb in {"say", "inspect"}:
+            return cmd
+        # A standalone pause request must never toggle a Play button. Use the
+        # same frame for local recognition, the safety gate, and the UI trace.
+        message = "Nu pot identifica sigur butonul Pauză. Nu am dat clic."
+        if cmd.verb == "click" and cmd.args["button"] == "left" and cmd.args["count"] == 1 and not self.visual_count:
+            x, y = cmd.args["x"], cmd.args["y"]
+            button = locate_media_button(frame.jpeg, x, y)
+            if button:
+                kind, cx, cy = button
+                if kind == "pause":
+                    self.visual_log(f"pause · frame #{frame.seq} · model ({x}, {y}) · centre ({cx}, {cy})")
+                    return Command(
+                        "click", dict(cmd.args, x=cx, y=cy), f"click {cx} {cy}", cmd.index, source=cmd.as_written
+                    )
+                message = "Butonul arată Play. Nu am dat clic."
+        return Command("say", {"text": message}, f'say "{message}"', cmd.index)
+
+    async def verify_pause(self, frame):
+        # A single click only. A second observation tolerates a delayed repaint.
+        args = self._last_mutating_cmd.args
+        x, y = args["x"], args["y"]
+        for attempt in range(2):
+            if frame is None or self.executor.s.frame_hold(frame) is not None or self._stopping():
+                break
+            control = locate_media_button(frame.jpeg, x, y)
+            if control and control[0] == "play" and math.hypot(control[1] - x, control[2] - y) <= 3:
+                # This specific change settles the click even when the small
+                # icon falls below the whole-screen change threshold.
+                self._last_mutating_cmd = None
+                self._done_summary = "Pauză confirmată vizual. Butonul arată Play."
+                self.visual_log(f"pause verified · frame #{frame.seq}")
+                return
+            if not attempt:
+                seq = frame.seq
+                frame = await self.ring.wait_for(
+                    lambda f, seq=seq: (
+                        f.seq > seq and shows_after(f, self._last_dispatch_t, self._last_posted_client_t)
+                    ),
+                    1.5,
+                )
+        self.killswitch.trigger("Nu am putut confirma pauza vizual. Nu repet clicul.")
+
+    trace_source = "model"
+
+    async def _trace(self, cmd, timing, frame, *, cmd_id=None, reason=None):
+        """Show only structured facts. Raw lines and gate messages can contain private text."""
+        s = self.executor.s
+        if self._releasing or os.environ.get("FREEFALL_DESKTOP_TRACE") != "1" or not s.visual_session:
+            return
+        fields = {}
+        if point := target(cmd, frame):
+            fields.update(x=point["x"], y=point["y"])
+        if cmd.verb == "press":
+            fields["keys"] = "+".join(cmd.args["keys"])
+        if cmd.verb in {"type", "el_type"}:
+            fields["chars"] = len(cmd.args["text"])
+        if reason:
+            fields["reason"] = reason
+        elapsed = 0
+        if timing.line_done_t is not None and timing.request_t is not None:
+            elapsed = max(0, round((timing.line_done_t - timing.request_t) * 1000))
+        await s.emit(
+            "visual.trace",
+            phase="blocked" if reason else "proposed",
+            seq=frame.seq,
+            cmd_id=cmd_id or "skip_" + uuid.uuid4().hex,
+            verb=cmd.verb,
+            source=self.trace_source,
+            ms=elapsed,
+            **fields,
+        )
+
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
+        request = self.element_request
+        if (request is not None or self.cfg.visual_limit is not None) and not self._releasing:
+            allowed = (
+                {"el_press", "el_type", "done", "say"}
+                if request
+                else {"move", "click", "double", "drag", "scroll", "type", "press", "inspect", "say", "done"}
+            )
+            if self.hover_only:
+                # Hover requests must never fall back to clicking. After
+                # the pointer has moved only observation and replies remain.
+                allowed = {"inspect", "say", "done"}
+                if self.visual_count == 0:
+                    allowed.add("move")
+            if self.review_only:
+                allowed = {"say", "done"}
+            # Never run the tail of a plan against the pre-action table. Even
+            # "done" in that tail assumes the discarded actions took place.
+            outside_navigation = self.navigation and not self.navigation.permits(cmd, self.visual_count)
+            if (
+                self._discard_tail
+                or cmd.verb not in allowed
+                or outside_navigation
+                or (self._turn_mutated and cmd.verb != "done")
+            ):
+                if assessment:
+                    assessment.cancel()
+                self._not_run(cmd)
+                timing.extra["skipped"] = True
+                reason = "tail" if self._discard_tail else "navigation" if outside_navigation else "unsupported"
+                await self._trace(cmd, timing, frame, reason=reason)
+                if not self._discard_tail:
+                    self._visual_skip = "blocked browser action" if outside_navigation else "unsupported command"
+                    self.feedback.append(
+                        "Remaining lines skipped. Replan from the current screenshot using one action."
+                    )
+                self._discard_tail = True
+                return
+            if (
+                self.cfg.visual_limit is not None
+                and self.counts_as_action(cmd)
+                and (cmd.verb, cmd.args) == self.last_visual
+            ):
+                if assessment:
+                    assessment.cancel()
+                self._not_run(cmd)
+                timing.extra["skipped"] = True
+                self._discard_tail = True
+                await self._trace(cmd, timing, frame, reason="duplicate")
+                self._visual_skip = "duplicate action blocked"
+                self.feedback.append(
+                    "That action already ran. Check the result. If finished reply done, if blocked ask with say. "
+                    "Use a different action only for a remaining user request."
+                )
+                return
+            if self.cfg.visual_limit is not None:
+                # Even a trailing done must wait for the next screenshot.
+                self._discard_tail = True
+            if cmd.verb == "done" and self.visual_plan:
+                # Intermediate acknowledgements never reach the client as task completion.
+                accepted = self.visual_plan.accepts(cmd.args["text"]) and not self._stopping()
+                if not accepted or not self.visual_plan.last:
+                    if assessment:
+                        assessment.cancel()
+                    self._not_run(cmd)
+                    timing.extra["skipped"] = True
+                    if accepted:
+                        self.evidence_only = False
+                        self.visual_plan.completed += 1
+                        await self._publish_plan()
+                    else:
+                        self.evidence_only = True
+                        self._visual_skip = "missing milestone evidence"
+                        self.feedback.append("No input ran. Include the current number and visible evidence in done.")
+                    return
+            exhausted = self.counts_as_action(cmd) and (
+                request.actions >= request.limit if request else self.visual_count >= self.cfg.visual_limit
+            )
+            # A "done" after this turn's action still has a pending observation.
+            # A "done" alone cannot establish a missing result.
+            premature = (
+                request is not None
+                and cmd.verb == "done"
+                and not self._turn_mutated
+                and request.passed < len(request.checks)
+            )
+            if exhausted or premature:
+                if assessment:
+                    assessment.cancel()
+                self._not_run(cmd)
+                await self._trace(cmd, timing, frame, reason="limit" if exhausted else "premature")
+                self.killswitch.trigger(
+                    "interactive action limit reached"
+                    if exhausted
+                    else f"verified {request.passed}/{len(request.checks)} requested checks"
+                )
+                return
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
             # Guide mode refuses acting lines before they get a command id.
+            if cmd.verb != "point":
+                await self._trace(cmd, timing, frame, reason="unsupported")
             return await Brain._dispatch(self, cmd, timing, frame, assessment, plan)
         s = self.executor.s
         if (self.interrupted.is_set() or self.killswitch.stopped) and not self._releasing:
             self._not_run(cmd)
             if assessment:
                 assessment.cancel()
+            await self._trace(cmd, timing, frame, reason="stopped")
             return
         if self.refuses_draw(cmd, timing, assessment):
+            await self._trace(cmd, timing, frame, reason="limit")
             return  # over a limit or not drawable on this client: no command id, the run goes on
         if self.skips_past_stroke_limit(cmd, timing, assessment):
+            await self._trace(cmd, timing, frame, reason="limit")
             return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
         if self.refuses_long_type(cmd, timing, assessment):
+            await self._trace(cmd, timing, frame, reason="limit")
             return  # too long for Windows Drive: no command id, the model splits it next turn
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
@@ -526,8 +721,11 @@ class SessionBrain(Brain):
         # Where the line will act, so the overlay can fly there while the gate
         # decides (feedback only: nothing is posted before the gate allows it,
         # and a denied or stopped line never reaches the client).
-        preview = target(cmd, frame) if cmd.verb in MUTATING and cmd.verb != "copy" and s.mode != "guide" else None
+        preview = (
+            target(cmd, frame) if self.counts_as_action(cmd) and cmd.verb != "copy" and s.mode != "guide" else None
+        )
         cmd_id = s.cmd_id
+        await self._trace(cmd, timing, frame, cmd_id=cmd_id)
         if preview:
             await s.emit("computer.safety.started", cmd_id=cmd_id, target=preview, frame_seq=frame.seq)
         else:
@@ -541,6 +739,16 @@ class SessionBrain(Brain):
                 # takes the overlay back instead of leaving it on that target.
                 with suppress(Exception):
                     await s.emit("computer.safety.finished", cmd_id=cmd_id, withdrawn=True)
+            if s.sent_cmd_id != cmd_id:
+                reason = "stopped"
+                if timing.extra.get("repeat_skipped"):
+                    reason = "duplicate"
+                elif timing.extra.get("verdict") == "deny":
+                    reason = "denied"
+                elif timing.extra.get("error"):
+                    reason = "stale" if timing.extra["error"] == "stale_target" else "withdrawn"
+                with suppress(Exception):
+                    await self._trace(cmd, timing, frame, cmd_id=cmd_id, reason=reason)
         timing.extra["cmd_id"] = s.cmd_id
         await self.report(timing)
         if timing.extra.get("repeat_skipped") or timing.extra.get("skipped"):
@@ -560,7 +768,10 @@ class SessionBrain(Brain):
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
             self.interrupt("command rejected")
-            if error == "stale_target":
+            if self.navigation:
+                # Never submit the address bar after a denied or partial write.
+                self.killswitch.trigger("browser input failed or was declined")
+            elif error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
@@ -572,7 +783,7 @@ class SessionBrain(Brain):
                 self.killswitch.trigger("command failed or denied")
         elif cmd.verb == "note":
             await s.publish_tasks()
-        elif cmd.verb in MUTATING:
+        elif self.counts_as_action(cmd):
             self._recoveries = 0
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
@@ -644,13 +855,222 @@ class SessionBrain(Brain):
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
     async def _turn(self, turn):
-        result = await super()._turn(turn)
+        self._discard_tail = False
+        # Spend the final retry checking the outcome without allowing a
+        # different click on the same toggle. No extra model turn or input.
+        self.review_only = self.evidence_only or (
+            self.cfg.visual_limit is not None
+            and self.visual_idle_turns == REFUSED_TURNS_LIMIT - 1
+            and self._visual_skip == "duplicate action blocked"
+        )
+        self._visual_skip = None
+        prepared = self.navigation.address_command(self.visual_count) if self.navigation else None
+        self.trace_source = "keyboard" if prepared else "model"
+        if self.navigation and not prepared:
+            self.feedback.append(self.navigation.hint(self.visual_count))
+        exhausted = self.cfg.visual_limit is not None and self.visual_count >= self.cfg.visual_limit
+        if self.cfg.visual_limit is not None:
+            self.feedback.append(
+                f"Remaining physical actions: {self.cfg.visual_limit - self.visual_count}. "
+                "Use done or say for the final response. Neither consumes an action."
+            )
+        previous = self.visual_plan.completed if self.visual_plan else 0
+        if self.visual_plan:
+            self.feedback.append(self.visual_plan.hint(self.task, self.review_only or exhausted))
+        result = await super()._turn(
+            turn,
+            prepared=prepared,
+            review=self.review_only or exhausted,
+            milestone=self.visual_plan.steps[previous] if self.visual_plan else None,
+        )
         await self.report_updates()
+        if self.visual_plan and self.visual_plan.completed > previous:
+            self.visual_idle_turns = 0
+            return result
+        if prepared and (self._stopping() or not self._turn_mutated or not self._last_mutating_cmd):
+            self.killswitch.trigger("address bar input was interrupted")
+            return result
+        request = self.element_request
+        if self.cfg.visual_limit is not None and not self._stopping():
+            if self._turn_mutated or self._done_summary is not None or self._asked():
+                self.visual_idle_turns = 0
+            else:
+                # Skips happen before the normal repeat guard. Don't spend
+                # the whole task budget replaying the same blocked proposal.
+                reason = (
+                    "duplicate action blocked" if self.review_only and not self.evidence_only else self._visual_skip
+                )
+                reason = reason or ("inspection" if self._inspected else "no usable command")
+                if turn == 1 and reason == "rejected command" and result[0] == 0:
+                    # The first reply failed parsing before dispatch. Allow one
+                    # formatting correction within the original time/turn budget.
+                    self.feedback.append(
+                        "Correct the command format. No input ran. Check the coordinate range and keyboard "
+                        "key names. If the task requires a different application, ask the user to switch "
+                        "windows using say. Never attempt a system shortcut to escape the current window."
+                    )
+                    self.visual_log(f"visual turn {turn} · rejected command · requesting format correction")
+                    return result
+                self.visual_idle_turns += 1
+                self.visual_log(f"visual turn {turn} · {reason} · {self.visual_count}/{self.cfg.visual_limit} actions")
+                if self.visual_idle_turns >= REFUSED_TURNS_LIMIT:
+                    self.killswitch.trigger(f"no progress for {self.visual_idle_turns} visual turns ({reason})")
+        if not self._turn_mutated or not self._last_mutating_cmd or self._stopping():
+            return result
+        if self.cfg.visual_limit is not None:
+            self.visual_count += 1
+            self.last_visual = self._last_mutating_cmd.verb, self._last_mutating_cmd.args
+            frame = await self.ring.wait_for(
+                lambda f: (
+                    f.seq > self._seq_at_mutation and shows_after(f, self._last_dispatch_t, self._last_posted_client_t)
+                ),
+                4.0,
+            )
+            if frame is None or self.executor.s.frame_hold(frame) is not None:
+                self.killswitch.trigger("no fresh screenshot after input")
+            else:
+                self.visual_log(
+                    f"visual turn {turn} · {self.visual_count}/{self.cfg.visual_limit} "
+                    f"{self._last_mutating_cmd.verb} · frame #{frame.seq}"
+                )
+                if self.pause_only and self._last_mutating_cmd.verb == "click":
+                    await self.verify_pause(frame)
+                    return result
+                if self.visual_plan:
+                    self.feedback.append(
+                        "One action ran. Inspect the new screenshot for evidence of the current milestone."
+                    )
+                    return result
+                self.feedback.append(
+                    f"Dispatched {self.visual_count}/{self.cfg.visual_limit} actions. Only the first command ran. "
+                    "First check if the task is already complete in this screenshot. "
+                    'If complete, respond with done "summary" now. Otherwise choose the next missing step.'
+                )
+                if (
+                    self._last_mutating_cmd.verb in {"click", "press"}
+                    and self.visual_count > 1
+                    and re.search(r"\b(?:search|caut[ăa])\b", self.task, re.I)
+                ):
+                    self.feedback.append(
+                        "A search is complete when results for the requested query are visible. "
+                        "If that was the goal, reply done immediately. Follow links only if requested."
+                    )
+        if request is not None:
+            error = await request.observe(self)
+            if error:
+                self.killswitch.trigger(error)
+            else:
+                self.feedback.append(
+                    f"Actions completed: {request.actions}/{request.limit}. "
+                    f"Observed checks in order: {request.passed}/{len(request.checks)}. "
+                    "Continue with the next requested action only, or write done if finished."
+                )
+                remaining = request.remaining_task(self.task)
+                if request.passed and remaining:
+                    self.feedback.append(
+                        f"Already verified the earlier steps. ONLY remaining user request: {remaining}"
+                    )
+                if request.passed < len(request.checks):
+                    self._done_summary = None
+                elif request.checks and not remaining:
+                    # The final literal result was observed. Finish through
+                    # the normal settle and verification gates.
+                    self._done_summary = f"Observed {request.passed}/{len(request.checks)} requested checks."
+                elif request.limit == 1 and not request.checks:
+                    self._done_summary = "One application action acknowledged."
+                elif request.actions == request.limit:
+                    self.feedback.append("No actions left. Only reply done if complete, otherwise say what is missing.")
         return result
 
+    async def _publish_plan(self):
+        assert self.visual_plan
+        await self.executor.s.emit(
+            "visual.plan", steps=list(self.visual_plan.steps), completed=self.visual_plan.completed
+        )
+
     async def run(self, task):
+        if self.cfg.visual_limit is not None:
+            self.pause_only = bool(
+                re.fullmatch(
+                    r"(?:(?:pune|d[ăa]|apas[ăa](?: pe)?(?: butonul)?)\s+)?(?:pause|pauz[ăa])"
+                    r"(?:\s+(?:(?:la|pe|în|in)\s+)?(?:spotify|muzic[ăa]|redare|playback))?[.!?]?",
+                    task.strip(),
+                    re.I,
+                )
+            )
+            if self.pause_only:
+                self.hints.append(
+                    "Find the circular Pause control with two vertical bars in the playback bar. "
+                    "Click its centre once. Avoid keyboard shortcuts. If unsure or paused, use say."
+                )
+            self.hover_only = bool(
+                re.match(
+                    r"^(?:mut[ăa]|du|deplaseaz[ăa]|move|hover)\s+(?:(?:doar|the)\s+)?(?:cursor|mouse|pointer)",
+                    task,
+                    re.I,
+                )
+                and (
+                    re.search(r"\b(?:f[ăa]r[ăa] (?:s[ăa] dai )?clic[k]?|without clicking|no click)\b", task, re.I)
+                    or not re.search(r"\b(?:[sș]i|apoi|and|then|click|clic|apas[ăa])\b|[,;]", task, re.I)
+                )
+            )
+            if self.hover_only:
+                self.hints.append("Hover only. Use move X Y once, then done. No clicks, typing or keys.")
+            if re.match(r"^(?:porne[sș]te|red[ăa]|play|start)\b", task, re.I) and re.search(
+                r"\b(?:random|shuffle|aleatoriu)\b", task, re.I
+            ):
+                self.hints.append(
+                    "Goal: play the requested music with shuffle enabled. Check the latest screenshot. "
+                    "Opening the list and enabling shuffle alone do not start playback. "
+                    "If you see Play or Paused, playback has NOT started. Use Play once if still needed. "
+                    "Only finish when the correct list, shuffle On and active playback (Pause button or Playing) "
+                    "are all visible. Never click Pause. If unsure, ask with say."
+                )
+        if self.visual_browser and self.cfg.visual_limit is not None:
+            try:
+                self.navigation = BrowserNavigation.parse(task)
+            except ValueError as exc:
+                return RunResult("stopped", summary=str(exc))
+            if self.navigation:
+                needed = 5 if self.navigation.query else 3
+                if self.cfg.visual_limit < needed or self.cfg.max_turns < needed + 1:
+                    return RunResult(
+                        "stopped", summary=f"browser navigation needs {needed} actions and a verification turn"
+                    )
+        # Leave narrowly constrained, deterministic paths intact. Hermes has
+        # no command channel and cannot grant another action budget.
+        if (
+            self.cfg.visual_limit is not None
+            and os.getenv("FREEFALL_HERMES") == "1"
+            and not (self.navigation or self.pause_only or self.hover_only)
+        ):
+            await self.executor.s.emit("visual.plan", steps=[], completed=0)
+            try:
+                self.visual_plan = await request_plan(task, self.cfg.visual_limit)
+            except Exception:
+                return RunResult(
+                    "error",
+                    error="Hermes nu a produs un plan valid. Verifică instalarea și modelul Qwen 30B în Ollama.",
+                )
+            if self._stopping():
+                return RunResult("stopped", summary="interrupted while planning")
+            await self._publish_plan()
         result = await super().run(task)
+        if self.visual_plan and result.status == "done":
+            self.visual_plan.completed += 1
+            await self._publish_plan()
+        if self.pause_only and self.visual_count and result.status == "done":
+            await self.executor.s.emit("say", text=result.summary)
         await self.report_updates()
+        request = self.element_request
+        if request and request.checks and result.status in {"done", "asked"}:
+            if request.passed != len(request.checks) or result.status == "asked":
+                result.status = "unverified"
+                result.error = f"verified {request.passed}/{len(request.checks)} requested checks"
+            else:
+                await self.executor.s.emit(
+                    "say", text=f"Verificări confirmate în aplicație: {request.passed}/{len(request.checks)}."
+                )
         return result
 
     async def raw(self, lines):
