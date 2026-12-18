@@ -73,7 +73,7 @@ class CommandReply:
         if self.invalid or self.finish not in ("stop", "tool_calls"):
             return ""
         if self.called:
-            if self.name != NAME or self.content.strip():
+            if self.name != NAME:
                 return ""
             try:
                 # Preserve duplicate command keys and distinguish objects from arrays.
@@ -84,6 +84,10 @@ class CommandReply:
                 return ""
             key, command = pairs[0]
             if key != "command" or not isinstance(command, str):
+                return ""
+            # Qwen3-VL 8B sometimes echoes the same line in content before
+            # the tool call. Dispatch the tool once only on exact agreement.
+            if self.content.strip() and self.content.strip() != command:
                 return ""
         elif self.finish == "stop":
             # Some Ollama versions ignore tools. Only accept one plain line.

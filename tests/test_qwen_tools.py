@@ -87,6 +87,7 @@ def test_plain_fallback(monkeypatch, provider):
     [
         [call(), {"content": "done"}],
         [{"content": "click 1 2\n"}, call()],
+        [{"content": "click 12 34\nclick 12 34"}, call()],
         [{"content": "click 1 2\npress enter"}],
         [call(name="other")],
         [call(index=1)],
@@ -112,3 +113,8 @@ def test_unfinished_reply(monkeypatch, provider, finish):
     with pytest.raises(ProviderError, match="tool call parsing failed"):
         collect(monkeypatch, provider, [call()], finish)
     assert provider.timing.truncated == (finish == "length")
+
+
+def test_exact_echo_before_tool_runs_only_once(monkeypatch, provider):
+    deltas = [{"content": "click "}, {"content": "12 34\n"}, call()]
+    assert collect(monkeypatch, provider, deltas, finish="tool_calls") == ["click 12 34\n"]
