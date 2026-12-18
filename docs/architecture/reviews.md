@@ -6,6 +6,12 @@
 
 > Recenziile istorice care menționează planificarea sau revizuirea pașilor prin Hermes descriu prototipul retras. Rezultatele respective nu evaluează [Hermes Agent](planning.md).
 
+## Schimbarea ferestrei și protecția comenzilor de închidere
+
+Am urmărit cererea „arata-mi fereastra firefox” din jurnal. Rezolvarea locală a întors `continue`. Modelul a trimis un clic la (1898, 15) în captura de 1920 × 1080 și a repetat propunerea de trei ori. Doar primul clic a fost executat.
+
+Am verificat schimbarea în ambele direcții cu două ferestre simulate, inclusiv reordonarea listei după activare. Clientul păstrează selecția până la confirmarea activării de către sistem. O altă probă reproduce punctul global (3946,5, 15,5) și verifică cererea de confirmare în toate cele trei moduri. Protecția geometrică poate cere confirmare și pentru alte comenzi din colțuri sau poate omite un buton de închidere amplasat în altă parte. Rămâne proba pe KDE real.
+
 ## Selecția modelului și conversația Hermes prin Codex
 
 Am verificat că profilul local pornește implicit și rămâne local la eroare. Selecția explicită Codex cu Hermes cere autentificare separată înainte de partajare. În proba offline am folosit Hermes 1.0.7 cu un profil temporar, autentificare simulată și răspunsuri HTTP simulate. Am verificat captura inițială, un apel al instrumentului Freefall, captura următoare și răspunsul final. Profilul izolat poate porni fără informații despre suportul vizual al modelului. Adaptorul trimite imaginile direct modelului selectat și dezactivează acțiunile paralele. Rămâne [proba pe desktop cu abonamentul real](../test-desktop-kde.md#probe-opționale).

@@ -69,6 +69,49 @@ pub enum RunMode {
     Step,
 }
 
+// Visual plans contain one pointer gesture or one key chord. Use the same
+// global logical coordinates as pointer::post, including on scaled outputs.
+fn action_prompt(
+    events: &[PlannedEvent],
+    window: Option<Region>,
+    mode: RunMode,
+    pause: bool,
+    agreed: bool,
+) -> Result<Option<&'static str>, &'static str> {
+    let mut point = None;
+    let mut alt = false;
+    let mut control = false;
+    let mut f4 = false;
+    let mut close = false;
+    for event in events {
+        match event {
+            PlannedEvent::MouseMove { x, y } => point = Some((*x, *y)),
+            PlannedEvent::MouseDown { .. } => {
+                let (x, y) = point.ok_or("Lipsește ținta cursorului.")?;
+                let [left, top, width, height] = window.ok_or("Lipsește poziția ferestrei.")?;
+                let (dx, dy) = (x - left, y - top);
+                if (0.0..height.min(40.)).contains(&dy) && (0.0..width).contains(&dx) && (dx < 48. || dx >= width - 48.)
+                {
+                    return Ok(Some("Acțiunea din colțul de sus poate închide fereastra. O permiți?"));
+                }
+            }
+            PlannedEvent::KeyDown { key } => match key.as_str() {
+                "alt" | "option" | "rightoption" => alt = true,
+                "ctrl" | "control" | "rightcontrol" | "cmd" | "rightcmd" | "super" | "win" => control = true,
+                "w" | "q" => close = true,
+                k => f4 |= k.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()) == Some(4),
+            },
+            _ => {}
+        }
+    }
+    if (alt && f4) || (control && (close || f4)) {
+        return Ok(Some(
+            "Scurtătura poate închide fila, fereastra sau aplicația. O permiți?",
+        ));
+    }
+    Ok((pause || (mode == RunMode::Step && !agreed)).then_some("Permiți această acțiune?"))
+}
+
 pub enum Request {
     Resolve(VisualResolve, Sender<Result<VisualResolved, String>>),
     Visual(Task),
@@ -271,6 +314,21 @@ pub struct Session {
     control: Arc<Control>,
 }
 impl Session {
+    #[cfg(test)]
+    pub fn simulated() -> (Self, Sender<Event>, Receiver<Request>) {
+        let (tasks, requests) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        (
+            Self {
+                rx,
+                tasks,
+                control: Arc::default(),
+            },
+            tx,
+            requests,
+        )
+    }
+
     pub fn start(
         ctx: egui::Context,
         provider: &'static str,
@@ -547,8 +605,15 @@ impl Worker {
             }
             let agreed = approved.borrow_mut().take().as_ref() == Some(&cmd.cmd_id);
             let pause = w.ctl.pause.swap(false, SeqCst);
-            if pause || (t.mode == RunMode::Step && !agreed) {
-                let yes = w.ask(Kind::Action, &format!("Permiți această acțiune?   {}", cmd.line));
+            let prompt = match action_prompt(events, *w.window_region.borrow(), t.mode, pause, agreed) {
+                Ok(prompt) => prompt,
+                Err(reason) => {
+                    w.out.emit(Event::Blocked(reason.into()));
+                    return false;
+                }
+            };
+            if let Some(prompt) = prompt {
+                let yes = w.ask(Kind::Action, &format!("{prompt}   {}", cmd.line));
                 w.journal.approval(Some(&cmd.cmd_id), yes);
                 if !yes {
                     // The core closes the current action budget on refusal.
@@ -861,4 +926,95 @@ fn agent_preserves_debug_actions_without_planner_events() {
     assert!(visual_event(observed, &Journal::default()).is_none());
     let plan = r#"{"type":"visual.plan","data":{"steps":["A"],"completed":0}}"#;
     assert!(visual_event(plan, &Journal::default()).is_none());
+}
+
+#[cfg(test)]
+mod window_guard {
+    use super::*;
+    use freefall_client_core::{lines, plan};
+
+    const WINDOW: Region = [2048., 0., 1920., 1080.];
+
+    fn events(line: &str) -> Vec<PlannedEvent> {
+        let map = plan::Mapping {
+            region: WINDOW,
+            frame: [1920, 1080],
+        };
+        plan::plan(&lines::parse(line).unwrap(), &map).unwrap()
+    }
+
+    #[test]
+    fn corner_gestures_require_specific_consent_in_every_mode() {
+        for line in ["click 1898 15", "double 1898 15", "drag 1898 15 500 500"] {
+            let plan = events(line);
+            assert_eq!(plan[0], PlannedEvent::MouseMove { x: 3946.5, y: 15.5 });
+            for mode in [RunMode::Auto, RunMode::Debug, RunMode::Step] {
+                for agreed in [false, true] {
+                    let prompt = action_prompt(&plan, Some(WINDOW), mode, false, agreed)
+                        .unwrap()
+                        .unwrap();
+                    assert!(prompt.contains("închide fereastra"));
+                }
+            }
+            assert!(action_prompt(&plan, None, RunMode::Auto, false, false).is_err());
+            assert!(action_prompt(&plan[1..], Some(WINDOW), RunMode::Auto, false, false).is_err());
+        }
+    }
+
+    #[test]
+    fn both_corners_follow_the_window_on_offset_displays() {
+        let window = [-1400., -200., 800., 600.];
+        for (x, y, guarded) in [
+            (-1399., -199., true),
+            (-648., -160.5, true),
+            (-1352., -199., false),
+            (-601., -160., false),
+            (-601., -201., false),
+            (-600., -199., false),
+        ] {
+            let mut plan = events("click 0 0");
+            plan[0] = PlannedEvent::MouseMove { x, y };
+            let prompt = action_prompt(&plan, Some(window), RunMode::Auto, false, false).unwrap();
+            assert_eq!(prompt.is_some(), guarded);
+        }
+    }
+
+    #[test]
+    fn close_shortcuts_require_consent() {
+        for chord in [
+            "alt+f4",
+            "option+f04",
+            "ctrl+shift+w",
+            "control+w",
+            "ctrl+f4",
+            "ctrl+q",
+            "cmd+w",
+        ] {
+            let plan = events(&format!("press {chord}"));
+            let prompt = action_prompt(&plan, Some(WINDOW), RunMode::Auto, false, false)
+                .unwrap()
+                .unwrap();
+            assert!(prompt.contains("închide"));
+        }
+    }
+
+    #[test]
+    fn ordinary_actions_keep_pause_and_step_behavior() {
+        for line in [
+            "move 1898 15",
+            "scroll 1898 15 0 100",
+            "click 100 15",
+            "drag 500 500 1898 15",
+            "press ctrl+t",
+            "press w",
+            "press alt+tab",
+        ] {
+            let plan = events(line);
+            let prompt = |mode, pause, agreed| action_prompt(&plan, Some(WINDOW), mode, pause, agreed).unwrap();
+            assert!(prompt(RunMode::Auto, false, false).is_none());
+            assert!(prompt(RunMode::Step, false, true).is_none());
+            assert!(prompt(RunMode::Step, false, false).is_some());
+            assert!(prompt(RunMode::Debug, true, false).is_some());
+        }
+    }
 }

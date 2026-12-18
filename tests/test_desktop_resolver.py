@@ -128,3 +128,35 @@ def test_normal_tasks_continue(text):
 def test_invalid_metadata(invalid):
     with pytest.raises(ValueError):
         resolve_desktop(dict(request_id="r", text="open browser", apps=["firefox"]) | invalid)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "arata-mi fereastra firefox",
+        "Arată-mi fereastra de Firefox, te rog!",
+        "Arată mi Firefox",
+        "Te rog, arată-mi fereastra de la Mozilla Firefox",
+        "Poți să îmi arăți Firefox?",
+        "Show me the Firefox window",
+        "Show the browser",
+    ],
+)
+def test_show_switches_to_named_window_without_visual_actions(text):
+    assert resolve(text, "spotify", "org.mozilla.firefox", selected=0) == {"action": "focus", "index": 1}
+
+
+def test_show_is_application_independent_and_requires_an_available_target():
+    assert resolve("Arată-mi fereastra Quill", "io.example.Quill", "Orbit", selected=1) == dict(action="focus", index=0)
+    for apps in [("spotify",), ("spotify", "firefox", "firefox")]:
+        result = resolve("arata-mi fereastra firefox", *apps, selected=0)
+        assert result["action"] == "ask" and "index" not in result
+    assert resolve("Arată-mi fereastra Quill", "Orbit", selected=0)["action"] == "ask"
+
+
+def test_application_mention_alone_is_never_permission_to_switch_or_click():
+    for text in ["Vreau să ajung în Quill", "Zeig mir Quill", "Scrie Quill în câmp", "Nu trece la Quill"]:
+        reply = resolve(text, "Orbit", "io.example.Quill", selected=0)
+        assert reply["action"] == "ask" and reply["index"] == 1
+    assert resolve("Scrie Quill în câmp", "Orbit", "io.example.Quill", selected=1) == dict(action="continue")
+    assert resolve("Caută quill.com", "Orbit", "io.example.Quill", selected=0) == dict(action="continue")

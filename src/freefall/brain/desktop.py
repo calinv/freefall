@@ -60,6 +60,46 @@ def _identifier(value, limit=256):
     return isinstance(value, str) and 1 <= len(value) <= limit and value.isprintable() and bool(value.strip())
 
 
+def _other_window(phrase, apps, selected):
+    """A mention is evidence of ambiguity, never permission to act on a window."""
+    current = selected if selected is not None else 0
+    words = {word.strip(",;:!?()") for word in phrase.split()}
+    products = {_browser(word) for word in words if word}
+    products.discard(None)
+    names = [_app(app) for app in apps]
+    candidates = []
+    for index, name in enumerate(names):
+        if not name or name == "unknown" or names[current] == name:
+            continue
+        if name in words or _browser(name) in products or (" " in name and f" {name} " in f" {phrase} "):
+            candidates.append(index)
+    if len(candidates) == 1:
+        return {"action": "ask", "index": candidates[0], "message": "Ai menționat o altă aplicație. Schimbi fereastra?"}
+    if candidates:
+        return {"action": "ask", "message": "Alege fereastra din listă înainte de comandă."}
+    return {"action": "continue"}
+
+
+def _show_target(phrase):
+    # These are conveniences for standalone requests. Unknown wording goes
+    # through the catalog check, independent of the language of the verb.
+    for prefix in (
+        "arata-mi ",
+        "arata mi ",
+        "arata ",
+        "imi arati ",
+        "poti sa-mi arati ",
+        "poti sa imi arati ",
+        "vreau sa vad ",
+        "afiseaza ",
+        "show me ",
+        "show ",
+    ):
+        if phrase.startswith(prefix):
+            return phrase[len(prefix) :].removesuffix(" window")
+    return None
+
+
 def resolve_desktop(data: dict) -> dict:
     """Return only a local action and, for focus, an index into this request."""
     if not isinstance(data, dict) or data.keys() - {"request_id", "text", "apps", "selected", "default_browser"}:
@@ -79,15 +119,21 @@ def resolve_desktop(data: dict) -> dict:
     ):
         raise ValueError("invalid desktop request")
 
-    onward = {"action": "continue"}
     phrase = _key(text).rstrip(".!?")
     phrase = re.sub(r"^(?:te rog|please),? |,? (?:te rog|please)$", "", phrase)
     phrase = re.sub(r"^(?:(?:poti|as vrea|vreau|te rog) sa (?:imi |mi )?|sa (?:imi )?)deschizi ", "deschide ", phrase)
     phrase = re.sub(r"^(?:can you|could you|i want you to) (?:please )?open ", "open ", phrase)
     request = _REQUEST.fullmatch(phrase)
-    if not request:
-        return onward
-    target = next(group for group in request.groups()[1:] if group)
+    show = _show_target(phrase)
+    if request:
+        target = next(group for group in request.groups()[1:] if group)
+    elif show:
+        target = show
+    else:
+        return _other_window(phrase, apps, selected)
+    # Even a compound request must not silently go to a different pinned app.
+    onward = _other_window(phrase, apps, selected) if selected is not None or show else {"action": "continue"}
+    explicit_window = target.startswith("fereastra ") or (show and phrase.endswith(" window"))
     target = re.sub(r"^(?:the|my|un|a|aplicatia|fereastra(?: de(?: la)?)?) ", "", target)
     if not re.fullmatch(r"\w[\w+ -]*", target) or target.isdecimal():
         return onward
@@ -113,12 +159,16 @@ def resolve_desktop(data: dict) -> dict:
         matches.append(index)
 
     if matches:
+        if show and not generic and len(matches) > 1 and selected not in matches:
+            return {"action": "ask", "message": "Sunt mai multe ferestre potrivite. Alege una din listă."}
         return {"action": "focus", "index": selected if selected in matches else (defaults or matches)[0]}
     if generic:
-        if request["open"] and default:
+        if request and request["open"] and default:
             return {"action": "default_browser"}
         return {
             "action": "ask",
             "message": "Nu găsesc un browser în zona partajată. Adu aici o fereastră de browser sau verifică browserul implicit.",
         }
+    if explicit_window or (show and named):
+        return {"action": "ask", "message": "Nu găsesc fereastra cerută în zona partajată. Verifică lista de ferestre."}
     return onward

@@ -6,6 +6,17 @@ Obiectivul principal este controlul unui desktop Linux prin text sau voce. Agent
 
 După fiecare două componente facem un [review comun](architecture/reviews.md) înainte de a începe următoarea pereche. Verificăm împreună comportamentul la succes, refuz, întrerupere și pierderea țintei.
 
+## Reluarea sesiunii din 18 decembrie 2026
+
+Prioritatea este stabilitatea cu două ferestre înainte de extinderea scenariilor. Vezi [incidentul și verificările](architecture/reviews.md) și [proba pe KDE](test-desktop-kde.md#probe-opționale).
+
+1. Repornește clientul recompilat cu `clients/linux/scripts/desktop.sh`. Prima probă se face cu Qwen3-VL 8B, Hermes Agent, Debug și Jurnal comenzi. Pe același monitor, cu Spotify selectat și Firefox dedesubt, cere „arata-mi fereastra firefox”, apoi „Arată-mi Spotify”. Verifică dacă selecția se schimbă în ambele direcții, fără clicuri și fără să se închidă ferestre. Repetă cu Freefall nativ. Verifică ferestrele reale doar în cadrul probei cu utilizatorul.
+2. În simulare au trecut rezolvarea prin Brain, activarea prin KWin simulat, actualizarea selecției în Rust și protecția la clicul din jurnal. Proba pe KDE real rămâne deschisă. Dacă problema reapare, verifică `visual.resolve` în `~/.local/state/freefall/commands.jsonl`. Pentru o simplă comutare așteptăm `focus`, fără task vizual. Pentru acțiuni vizuale folosește `python3 scripts/inspect-desktop-log.py`.
+3. Evaluează formulările ambigue și confirmările inutile. Recunoașterea directă folosește încă expresii predefinite. Pentru alte formulări, Brain caută în lista aplicațiilor, iar clientul poate cere clarificare. Protecția colțurilor este euristică. Urmărește o soluție generală pentru intenția de schimbare a ferestrei, fără colecții de reguli per aplicație.
+4. Reia apoi proba Firefox cu Plus, Luca și Minus, urmată de proba Spotify cu trecerea la piesa următoare. Jurnalizarea și tastarea au fost revizuite în `873d38d`. Integrarea Hermes cu Codex din `1ac29c8` a trecut testul offline. Autentificarea separată și comparația reală rămân la alegerea utilizatorului.
+
+Pentru dezvoltare, rulează teste țintite și rezervă suita globală pentru finalul unui capitol. Folosește subagenți cu efort mediu pentru implementări independente. Pentru probe automate de inferență folosește Qwen local, un singur model încărcat. Fără consum Codex din abonament pentru teste sau push fără acord.
+
 ## Stadiu și criterii de acceptare
 
 | Etapă | Stare | Ce verificăm |

@@ -113,6 +113,9 @@ fn local_choice(choice: VisualResolved, catalog: &Value) -> Result<Option<Value>
             Ok(Some(json!({"action":"open", "query":catalog["default_browser"]})))
         }
         ("continue", None) => Ok(None),
+        ("ask", Some(index)) if catalog["windows"][index].is_object() => {
+            Ok(Some(json!({"action":"clarify", "candidate":catalog["windows"][index]})))
+        }
         ("ask", None) => Err(choice.message.unwrap_or_else(|| "Alege o fereastră.".into())),
         _ => Err("Brain nu a indicat o fereastră disponibilă.".into()),
     }
@@ -272,6 +275,7 @@ pub struct App {
     recording: Option<Recording>,
     pending: Option<Receiver<Result<Value, String>>>,
     window_action: Option<(&'static str, Value)>,
+    window_choice: Option<(Value, Value)>,
     blocked: bool,
     timeline: Timeline,
     texture: Option<(u32, TextureHandle)>,
@@ -337,6 +341,7 @@ impl App {
         self.capabilities = Capabilities::default();
         self.windows.clear();
         self.window_action = None;
+        self.window_choice = None;
         self.job(ctx, move || discover(call))
     }
     fn apply_windows(&mut self, list: &Value) -> Result<(), String> {
@@ -446,6 +451,7 @@ impl App {
         self.paused = false;
         self.pending = None;
         self.window_action = None;
+        self.window_choice = None;
         self.recording = None;
         self.question = None;
         self.control.clear();
@@ -519,6 +525,9 @@ impl App {
                         if let Err(e) = self.apply_windows(&v) {
                             self.status(e, true);
                         }
+                    }
+                    Ok(v) if v["action"] == "task" && v["candidate"].is_object() => {
+                        self.window_choice = Some((v["window"].clone(), v["candidate"].clone()));
                     }
                     Ok(v) if v["action"] == "task" => self.submit(ctx, v["window"].clone()),
                     Ok(v) if v["action"] == "minimize" || (self.ready && v["action"] == "select") => {
@@ -716,9 +725,22 @@ impl App {
             } else {
                 None
             };
-            let mut intent = match resolved.or(local) {
-                Some(intent) => intent,
-                None => bridge(request.clone())?,
+            let mut intent = match resolved {
+                Some(intent) if intent["action"] != "clarify" => intent,
+                other => {
+                    // A mention alone cannot override an explicit local operation
+                    // such as minimize or close, or post input to the current app.
+                    let mut intent = match local {
+                        Some(intent) => intent,
+                        None => bridge(request.clone())?,
+                    };
+                    if intent["action"] == "task"
+                        && let Some(suggestion) = other
+                    {
+                        intent["candidate"] = suggestion["candidate"].clone();
+                    }
+                    intent
+                }
             };
             if verifying && intent["action"] != "task" {
                 return Err("Verificarea AT-SPI necesită o comandă în fereastra selectată.".into());
@@ -1343,6 +1365,7 @@ impl App {
             && (self.ready || self.session.is_none())
             && !self.running
             && !self.stopping
+            && self.window_choice.is_none()
             && self.pending.is_none();
         ui.add_enabled_ui(active, |ui| {
             ui.horizontal(|ui| {
@@ -1421,6 +1444,33 @@ impl App {
         });
     }
     fn dialogs(&mut self, ctx: &Context) {
+        if let Some((current, candidate)) = self.window_choice.clone() {
+            Modal::new(Id::new("window_choice")).frame(panel()).show(ctx, |ui| {
+                ui.set_width(440.);
+                ui.heading("Ce fereastră vrei să folosești?");
+                ui.label(format!(
+                    "Ai menționat {}. Fereastra curentă este {}.",
+                    name(&candidate),
+                    name(&current)
+                ));
+                if ui
+                    .button(format!("Doar adu {} în prim-plan", name(&candidate)))
+                    .clicked()
+                {
+                    self.window_choice = None;
+                    self.input.clear();
+                    self.expected = None;
+                    self.run_window_action(ctx, "switch", candidate);
+                }
+                if ui.button(format!("Execută comanda în {}", name(&current))).clicked() {
+                    self.window_choice = None;
+                    self.submit(ctx, current);
+                }
+                if ui.button("Anulează").clicked() {
+                    self.window_choice = None;
+                }
+            });
+        }
         if let Some((op, window)) = self.window_action.clone() {
             let (title, button, color) = match op {
                 "switch" => ("Schimbi fereastra?", "Schimbă", MINT),
@@ -1680,6 +1730,52 @@ fn brain_gets_only_app_ids_and_the_pinned_index() {
     assert_eq!(local_choice(reply.clone(), &catalog).unwrap().unwrap()["window"], win);
     reply.index = Some(2);
     assert!(local_choice(reply, &catalog).is_err());
+}
+
+#[test]
+fn window_switch_never_posts_visual_input_and_only_repins_after_activation() {
+    let ctx = Context::default();
+    let mut app = App::initial(&ctx);
+    let current = json!({"app":"spotify","id":"p","pid":11,"start":23,"desktop":"d"});
+    let target = json!({"app":"firefox","id":"f","pid":12,"start":24,"desktop":"d"});
+    let catalog = json!({"windows":[current,target]});
+    let (session, events, requests) = Session::simulated();
+    app.session = Some(session);
+    app.ready = true;
+    app.capabilities.control = true;
+    app.target = Target::Window(current.clone());
+    app.input = "arata-mi fereastra firefox".into();
+    let mut reply = VisualResolved {
+        request_id: "r".into(),
+        action: "ask".into(),
+        index: Some(1),
+        message: None,
+    };
+    let choice = local_choice(reply.clone(), &catalog).unwrap().unwrap();
+    assert_eq!(choice["action"], "clarify");
+    let (tx, rx) = mpsc::channel();
+    app.pending = Some(rx);
+    tx.send(Ok(
+        json!({"action":"task","window":current,"candidate":choice["candidate"]}),
+    ))
+    .unwrap();
+    app.poll(&ctx);
+    assert_eq!(app.window_choice.take(), Some((current.clone(), target.clone())));
+    assert!(requests.try_recv().is_err());
+
+    reply.action = "focus".into();
+    let (tx, rx) = mpsc::channel();
+    app.pending = Some(rx);
+    tx.send(Ok(local_choice(reply, &catalog).unwrap().unwrap())).unwrap();
+    app.poll(&ctx);
+    assert!(matches!(requests.try_recv(), Ok(Request::Switch(win)) if win == target));
+    assert!(app.running && app.input.is_empty());
+    assert_eq!(app.target.window(), Some(&current));
+    events.send(Event::Switched(target.clone())).unwrap();
+    app.poll(&ctx);
+    assert_eq!(app.target.window(), Some(&target));
+    assert!(!app.running && app.ready);
+    assert!(requests.try_recv().is_err());
 }
 
 #[test]

@@ -542,7 +542,7 @@
       "properties": {
         "request_id": {"type": "string", "minLength": 1, "maxLength": 128},
         "action": {"enum": ["focus", "default_browser", "continue", "ask"]},
-        "index": {"type": "integer", "minimum": 0, "maximum": 255, "description": "For focus, the zero-based window index in the matching visual.resolve request."},
+        "index": {"type": "integer", "minimum": 0, "maximum": 255, "description": "Zero-based index in the matching visual.resolve request. For focus it names the target. For ask it only suggests a window for user confirmation."},
         "message": {"type": "string", "minLength": 1, "maxLength": 512}
       },
       "examples": [{"request_id": "r1", "action": "focus", "index": 1}, {"request_id": "r2", "action": "default_browser"}, {"request_id": "r3", "action": "continue"}, {"request_id": "r4", "action": "ask", "message": "Which browser window?"}]

@@ -441,3 +441,44 @@ def test_running_default_browser_waits_for_monitor_check(desktop, monkeypatch):
     result = bridge.dispatch(dict(op="open", query=app.id, defer_focus=True), None)
     assert result["window"]["id"] == "a"
     activate.assert_not_called()
+
+
+def test_show_switches_between_two_windows_by_identity_without_closing_either(monkeypatch):
+    from freefall.brain.desktop import resolve_desktop
+
+    region = [2048, 0, 1920, 1080]
+    state = dict(
+        desktop="desk",
+        active="player",
+        windows=[
+            dict(id="player", pid=42, app="spotify", title="Music", x11=False),
+            dict(id="web", pid=43, app="firefox", title="Page", x11=False),
+        ],
+    )
+    activations = []
+
+    def kwin(action, **kw):
+        if action in ("list", "stack"):
+            return state
+        if action == "activate":
+            activations.append(kw["id"])
+            state["active"] = kw["id"]
+            state["windows"].reverse()
+            return {"ok": True}
+        assert action == "geometry" and kw["id"] == state["active"]
+        return {"ok": True, "region": region}
+
+    monkeypatch.setattr(KWin, "request", staticmethod(kwin))
+    monkeypatch.setattr(workspace, "started", lambda pid: pid + 100)
+    monkeypatch.setattr(bridge.desktop_apps, "default_browser", lambda: None)
+    for text, expected in [("arata-mi fereastra firefox", "web"), ("Arată-mi Spotify", "player")]:
+        catalog = bridge.dispatch(dict(op="catalog", region=region, pid=99, desktop="desk"), None)
+        windows = catalog["windows"]
+        assert windows[0]["id"] == state["active"]
+        reply = resolve_desktop(dict(request_id="r", text=text, apps=[w["app"] for w in windows], selected=0))
+        assert reply["action"] == "focus"
+        target = windows[reply["index"]]
+        result = bridge.dispatch(dict(op="focus", window=target, geometry=True), None)
+        assert result["region"] == region and state["active"] == expected
+        assert {w["id"] for w in state["windows"]} == {"web", "player"}
+    assert activations == ["web", "player"]

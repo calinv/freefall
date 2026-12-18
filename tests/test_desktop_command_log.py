@@ -152,14 +152,15 @@ def test_symlink_failure_is_private_and_nonfatal(history, tmp_path, capsys, dire
     assert "could not write" in warning and "private command" not in warning
 
 
-def test_brain_resolves_pinned_browser_and_logs_original_request_only(history):
+@pytest.mark.parametrize("text,selected", [("Deschide browserul", 2), ("arata-mi fereastra firefox", 1)])
+def test_brain_resolves_pinned_browser_and_logs_original_request_only(history, text, selected):
     async def run():
         async with client(**VISUAL) as (ws, session):
             request = dict(
                 request_id="q1",
-                text="Deschide browserul",
+                text=text,
                 apps=["google-chrome", "spotify", "firefox"],
-                selected=2,
+                selected=selected,
                 default_browser="google-chrome",
             )
             await send(ws, "visual.resolve", **request)

@@ -85,7 +85,9 @@ ID of the GIO default HTTPS handler with the `.desktop` suffix removed.
 The client matches `visual.resolved` by `request_id`. For `focus`, it
 looks up `index` in the same window list. For `default_browser`, it uses
 the system default. For `continue`, it keeps the current target. For
-`ask`, it can show the user the reply's `message`. This exchange starts
+`ask`, it can show the user the reply's `message`. An optional `index`
+on `ask` identifies a possible alternative window. Present the choice
+before posting visual input or switching windows. This exchange starts
 no task and grants no input budget.
 
 The client arms input for one task at a time. A successful action invalidates
