@@ -217,15 +217,17 @@ def test_doctor_names_the_selected_model_and_its_key(monkeypatch):
     assert app_selection(_Run(None, True)) == (None, None)  # app never opened
 
 
-def test_brain_exits_when_the_app_closes_its_stdin(monkeypatch):
+@pytest.mark.parametrize("graceful", [False, True])
+def test_brain_exits_when_the_app_closes_its_stdin(monkeypatch, graceful):
     import os
     import signal
     import threading
 
     fired = threading.Event()
-    monkeypatch.setattr(os, "kill", lambda pid, sig: fired.set() if sig == signal.SIGTERM else None)
+    expected = signal.SIGINT if graceful else signal.SIGTERM
+    monkeypatch.setattr(os, "kill", lambda pid, sig: fired.set() if sig == expected else None)
     r, w = os.pipe()
-    exit_with_app(os.fdopen(r, "rb"))
+    exit_with_app(os.fdopen(r, "rb"), graceful=graceful)
     assert not fired.wait(0.2)  # the app is still there
     os.close(w)  # the app went away
     assert fired.wait(2)

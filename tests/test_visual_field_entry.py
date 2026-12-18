@@ -1,11 +1,13 @@
 """A named field needs a visual focus step before any text reaches Drive."""
 
 import asyncio
+import json
 
 import pytest
 
 from brain_host import as_brain_host
 from freefall.providers.fake import FakeProvider
+from freefall.server.interactive import FieldEntry
 from freefall.tasks.execution import StepResult
 from test_interactive_agent import VISUAL, browser_step
 from test_server import ack, client, send, until
@@ -17,24 +19,33 @@ TYPE = 'type "Ionut"'
 DONE = 'done "Visible"'
 
 
+def assignment(label, value):
+    return FakeProvider(script=json.dumps({"fields": [{"step": 1, "label": label, "value": value}]}))
+
+
 @pytest.fixture
 def planner(monkeypatch):
     as_brain_host(monkeypatch, "linux")
     provider = FakeProvider(script=[CLICK, TYPE, DONE])
+    provider.target_reader = lambda: assignment("Nume", "Ionut")
+    provider.focus_reader = lambda: FakeProvider(script="focused")
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: provider)
     return provider
 
 
 @pytest.mark.parametrize(
-    "task,browser,typing",
+    "task,browser,typing,label",
     [
-        (TASK, True, TYPE),
-        ("Scrie Maria în câmpul Prenume", False, 'type "Maria"'),
-        ("Scrie textul „Ana și Dan” în câmpul „Nume complet”.", False, 'type "Ana și Dan"'),
-        ('Type "Ionut" into the Name field', True, TYPE),
+        (TASK, True, TYPE, "Nume"),
+        ("Scrie Maria în câmpul Prenume", False, 'type "Maria"', "Prenume"),
+        ("Scrie textul „Ana și Dan” în câmpul „Nume complet”.", False, 'type "Ana și Dan"', "Nume complet"),
+        ('Type "Ionut" into the Name field', True, TYPE, "Name"),
+        ("氏名欄にIonutを入力", True, TYPE, "氏名"),
     ],
 )
-def test_named_field_replans_early_typing_without_spending_an_action(planner, task, browser, typing):
+def test_named_field_replans_early_typing_without_spending_an_action(planner, task, browser, typing, label):
+    reader = assignment(label, json.loads(typing.removeprefix("type ")))
+    planner.target_reader = lambda: reader
     planner.scripts = [typing, CLICK, typing, DONE]
 
     async def run():
@@ -51,6 +62,7 @@ def test_named_field_replans_early_typing_without_spending_an_action(planner, ta
             assert execution.results == (StepResult(2, "model"),)
             assert execution.remaining == 0
             assert len(planner.calls) == 4
+            assert len(reader.calls) == 1 and reader.calls[0]["images"] == 0
 
     asyncio.run(run())
 
@@ -137,15 +149,52 @@ def test_named_field_requires_budget_for_both_actions(planner):
     asyncio.run(run())
 
 
-def test_direct_quoted_text_uses_current_focus(planner):
+@pytest.mark.parametrize("task", ["Scrie „Ionut”", 'type "Ionut"', "Insère «Ionut» ici"])
+def test_quoted_text_cannot_bypass_focus(planner, task):
+    planner.target_reader = lambda: FakeProvider(script='{"fields":[]}')
+    planner.scripts = [TYPE, DONE, TYPE]
+
     async def run():
         async with client(**VISUAL, confirmations=False) as (ws, session):
             session.cfg.provider = "ollama:fixture"
-            await send(ws, "input.text.append", text="Scrie „Ionut”", visual_action_limit=1, visual_browser=True)
-            (command,) = (await until(ws, "computer.commands"))["cmds"]
-            assert command["line"] == TYPE and command["mode"] == "drive"
-            await ack(ws, command)
-            await until(ws, "task.updated", state="done")
-            assert not planner.calls
+            await send(ws, "input.text.append", text=task, visual_action_limit=2, visual_browser=True)
+            await until(ws, "task.updated", state="stopped")
+            assert planner.calls and not session.acted
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        '{"fields":[{"step":1,"label":"Nume","value":"Other"}]}',
+        '{"fields":[{"step":1,"label":"Other","value":"Ionut"}]}',
+        '{"fields":[{"step":true,"label":"Nume","value":"Ionut"}]}',
+        '{"fields":[{"step":2,"label":"Nume","value":"Ionut"}]}',
+        '{"fields":[{"step":1,"label":"Nume","value":"Ionut","action":"click"}]}',
+        '{"fields":[],"fields":[]}',
+        "type Ionut",
+    ],
+)
+def test_field_metadata_cannot_invent_a_literal_or_assign_to_another_step(reply):
+    with pytest.raises(ValueError):
+        FieldEntry.from_reply(reply, TASK, 1)
+
+
+@pytest.mark.parametrize("answer", ["unknown", "focused\nclick 1 2", "button", ""])
+def test_failed_focus_inspection_prevents_typing(planner, answer):
+    reader = FakeProvider(script=[answer])
+    planner.focus_reader = lambda: reader
+
+    async def run():
+        async with client(**VISUAL, confirmations=False) as (ws, session):
+            session.cfg.provider = "ollama:fixture"
+            await send(ws, "input.text.append", text=TASK, visual_action_limit=6)
+            await browser_step(ws, CLICK, 0)
+            await until(ws, "error", code="unverified")
+            await until(ws, "task.updated", state="stopped")
+            assert [v for _, v, _ in session.acted] == ["click"]
+            assert len(reader.calls) == 1 and reader.calls[0]["images"] == 1
+            assert reader.calls[0]["messages"][-1].content == "Nume"
 
     asyncio.run(run())

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import os
 import struct
 import sys
 import time
@@ -46,6 +47,7 @@ from .command_log import log_command
 from .conditional import ConditionalInput
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from .interactive import ElementRequest, visual_shortcut
+from .visual_plan import HermesPlanner
 from . import routines
 
 HEADER = struct.Struct(">BdI")
@@ -320,6 +322,7 @@ class Session:
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
+        self.hermes: HermesPlanner | None = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
@@ -518,6 +521,10 @@ class Session:
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
+        if self.visual_session and os.getenv("FREEFALL_HERMES") == "1":
+            self.hermes = HermesPlanner()
+            if not scripted(self.cfg.provider):
+                self.hermes.start()
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
             self.warming = asyncio.create_task(self.warm_provider())
 
@@ -1881,6 +1888,8 @@ class Session:
             if self.capture:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
+            if self.hermes:
+                cleanup.push_async_callback(self.hermes.close)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):

@@ -25,7 +25,7 @@ def model(monkeypatch):
     async def plan(*args):
         return VisualPlan(("Press the button",))
 
-    monkeypatch.setattr("freefall.server.dispatch.request_plan", plan)
+    monkeypatch.setattr("freefall.server.visual_plan.HermesPlanner.plan", plan)
     return model
 
 
@@ -78,7 +78,7 @@ def test_completion_requires_matching_result_and_new_frame(model, case, monkeypa
             await until(ws, "computer.label.updated", label="Listening")
             # A late reply cannot resurrect a task or trigger another input.
             await send(ws, "visual.verified", **req, matched=True, frame_seq=19)
-            await send(ws, "input.text.append", text="Apasă Ctrl+T", visual_action_limit=1)
+            await send(ws, "input.text.append", text="press ctrl+t", visual_action_limit=1)
             (key,) = (await until(ws, "computer.commands"))["cmds"]
             await ack(ws, key)
             await until(ws, "task.updated", state="done")
@@ -93,7 +93,7 @@ def test_browser_shortcut_is_also_verified(model, match):
             await send(
                 ws,
                 "input.text.append",
-                text="Apasă Ctrl+T",
+                text="press ctrl+t",
                 visual_action_limit=1,
                 visual_browser=True,
                 visual_verify=True,
@@ -128,7 +128,7 @@ def test_no_input_cannot_confirm_a_change(model):
 def test_verification_requires_negotiation(model):
     async def run():
         async with client(**VISUAL) as (ws, session):
-            await send(ws, "input.text.append", text="Apasă Ctrl+T", visual_action_limit=1, visual_verify=True)
+            await send(ws, "input.text.append", text="press ctrl+t", visual_action_limit=1, visual_verify=True)
             await until(ws, "error", code="bad_event")
             assert not session.acted
 

@@ -50,7 +50,7 @@ def test_list_and_focus(desktop, monkeypatch, capsys):
     assert win["pid"] == 42 and win["start"] == 142
     win["app"] = "kate"
     request = dict(op="focus", window=win, text="Deschide un tab nou")
-    assert call(monkeypatch, capsys, request) == {"browser": True, "text": "press control+t"}
+    assert call(monkeypatch, capsys, request) == {"browser": True, "text": "Deschide un tab nou"}
     bridge.Workspace.focus.assert_called_once()
     request["op"] = "check"
     assert call(monkeypatch, capsys, request)["browser"]

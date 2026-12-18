@@ -3,6 +3,10 @@
 import json
 import sys
 from contextlib import redirect_stdout
+from threading import Lock
+
+# Both stdout redirection and Hermes' current session ID are process-wide.
+_planner_lock = Lock()
 
 
 def _local_only(event, args):
@@ -18,6 +22,8 @@ Output ONLY a JSON object {"steps":["first visible outcome","second visible outc
 Provide 1 to 8 distinct short observable milestones in the user's language and requested order.
 Keep all user-specified targets, literal values and restrictions. Keep ordered targets as separate outcomes.
 Group low-level interactions into goals. Never add tasks, commands, secrets, URLs or assumptions.
+For text entry, keep the target field, keyboard focus check, typing and visible value together in one goal.
+Preserve the exact label and value. The executor must confirm focus on that field before typing.
 Do not include coordinates, keystrokes, explanations, or a separate verification step.
 If the request is simple, use one goal. Each goal must fit in 200 characters."""
 
@@ -44,9 +50,11 @@ def plan_visual_task(
             " Never repeat confirmed outcomes. Make each remaining outcome clearer or combine related goals."
             f" Return at most {min(action_limit, 8 - len(confirmed))} steps within the remaining action limit."
         )
-    with redirect_stdout(sys.stderr):
+    with _planner_lock, redirect_stdout(sys.stderr):
         from run_agent import AIAgent
 
+        # Hermes caches the system prompt and conversation on each agent.
+        # Keep the interpreter warm, but give each plan or revision its own session.
         agent = AIAgent(
             base_url="http://127.0.0.1:11434/v1",
             api_key="ollama",
@@ -75,7 +83,9 @@ def plan_visual_task(
 
 if __name__ == "__main__":
     sys.addaudithook(_local_only)
-    from mcp.server import MCPServer
+    with redirect_stdout(sys.stderr):
+        from mcp.server import MCPServer
+        import run_agent  # noqa: F401 - load Hermes before accepting MCP requests
 
     server = MCPServer("freefall-local-planner")
     server.tool()(plan_visual_task)

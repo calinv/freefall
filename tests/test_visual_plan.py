@@ -34,11 +34,11 @@ def visual(monkeypatch):
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
     monkeypatch.setenv("FREEFALL_HERMES", "1")
 
-    async def plan(task, limit, model):
+    async def plan(self, task, limit, model):
         assert task == TASK and limit == 2
         return VisualPlan.parse(json.dumps({"steps": STEPS}))
 
-    monkeypatch.setattr("freefall.server.dispatch.request_plan", plan)
+    monkeypatch.setattr("freefall.server.visual_plan.HermesPlanner.plan", plan)
     return model
 
 
@@ -102,7 +102,7 @@ def test_planning_failure_does_not_fall_through(visual, monkeypatch):
     async def fail(*args):
         raise ValueError("private data")
 
-    monkeypatch.setattr("freefall.server.dispatch.request_plan", fail)
+    monkeypatch.setattr("freefall.server.visual_plan.HermesPlanner.plan", fail)
 
     async def run():
         async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
@@ -112,7 +112,7 @@ def test_planning_failure_does_not_fall_through(visual, monkeypatch):
             assert "Hermes" in error and "private data" not in error
             await until(ws, "computer.label.updated", label="Listening")
             assert not visual.calls
-            await send(ws, "input.text.append", text="Apasă Ctrl+T", visual_action_limit=2)
+            await send(ws, "input.text.append", text="press ctrl+t", visual_action_limit=2)
             (cmd,) = (await until(ws, "computer.commands"))["cmds"]
             assert cmd["line"] == "press control+t"
             await ack(ws, cmd)
@@ -132,7 +132,7 @@ def test_cancel_during_planning(visual, monkeypatch):
         finally:
             cancelled.set()
 
-    monkeypatch.setattr("freefall.server.dispatch.request_plan", plan)
+    monkeypatch.setattr("freefall.server.visual_plan.HermesPlanner.plan", plan)
 
     async def run():
         async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
@@ -227,14 +227,14 @@ def test_revise_only_untouched_suffix_then_verify_without_repeating_prefix(visua
     async def plan(*args):
         return VisualPlan(tuple(STEPS))
 
-    monkeypatch.setattr("freefall.server.dispatch.request_plan", plan)
+    monkeypatch.setattr("freefall.server.visual_plan.HermesPlanner.plan", plan)
 
-    async def revise(run, model):
+    async def revise(self, run, model):
         revisions.append((run.completed, run.remaining))
         assert run.current == STEPS[1] and run.objective == TASK
         return VisualPlan(("Tabul 6 este activ",))
 
-    monkeypatch.setattr("freefall.server.dispatch.request_revision", revise)
+    monkeypatch.setattr("freefall.server.visual_plan.HermesPlanner.revise", revise)
 
     async def run():
         async with client(**VISUAL, confirmations=False, capabilities=["visual.plan", "visual.verify"]) as (
@@ -274,13 +274,13 @@ def test_revision_stops_on_uncertainty_or_exhaustion(visual, monkeypatch, reason
     }[reason]
     revisions = []
 
-    async def revise(run, model):
+    async def revise(self, run, model):
         revisions.append(run.completed)
         if reason == "invalid":
             raise ValueError("private message")
         return VisualPlan(("First goal", "Second goal"))
 
-    monkeypatch.setattr("freefall.server.dispatch.request_revision", revise)
+    monkeypatch.setattr("freefall.server.visual_plan.HermesPlanner.revise", revise)
 
     async def run():
         async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
@@ -309,7 +309,7 @@ def test_cancel_during_revision(visual, monkeypatch):
         finally:
             cancelled.set()
 
-    monkeypatch.setattr("freefall.server.dispatch.request_revision", revise)
+    monkeypatch.setattr("freefall.server.visual_plan.HermesPlanner.revise", revise)
 
     async def run():
         async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
@@ -335,6 +335,8 @@ def test_hermes_field_focus_after_malformed_plus_verification(monkeypatch, assig
 
     as_brain_host(monkeypatch, "linux")
     model = compat.OpenAICompatibleProvider(MODEL, None, URL, vendor="ollama", think_off=True)
+    monkeypatch.setattr(model, "intent_reader", lambda: FakeProvider(script='{"kind":"general"}'))
+    monkeypatch.setattr(model, "focus_reader", lambda: FakeProvider(script="focused"))
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
     monkeypatch.setenv("FREEFALL_HERMES", "1")
     monkeypatch.setenv("FREEFALL_QWEN_TOOLS", "1")
@@ -344,7 +346,7 @@ def test_hermes_field_focus_after_malformed_plus_verification(monkeypatch, assig
     async def plan(*args):
         return VisualPlan(tuple(steps))
 
-    monkeypatch.setattr("freefall.server.dispatch.request_plan", plan)
+    monkeypatch.setattr("freefall.server.visual_plan.HermesPlanner.plan", plan)
     replies = iter(
         [
             call('{"command":"click 24 24"}'),
@@ -361,6 +363,10 @@ def test_hermes_field_focus_after_malformed_plus_verification(monkeypatch, assig
     requests = []
 
     async def events(*args, payload, **kwargs):
+        if not isinstance(payload["messages"][-1]["content"], list):
+            fields = {"fields": [{"step": 2, "label": "Nume", "value": "Luca"}]}
+            yield {"choices": [{"delta": {"content": json.dumps(fields)}, "finish_reason": "stop"}]}
+            return
         requests.append(payload)
         yield {"choices": [{"delta": next(replies)}]}
         yield {"choices": [{"delta": {}, "finish_reason": "stop"}]}
@@ -384,5 +390,41 @@ def test_hermes_field_focus_after_malformed_plus_verification(monkeypatch, assig
             await until(ws, "task.updated", state="done")
             assert run.results == (StepResult(1, "model"), StepResult(2, "model")) and run.remaining == 3
             assert ["tools" in request for request in requests] == [True, True, False, True, True, True, True, True]
+
+    asyncio.run(run())
+
+
+def test_hermes_typing_needs_fresh_focus_in_same_step_without_field_metadata(visual, monkeypatch):
+    async def plan(*args):
+        return VisualPlan.parse(json.dumps({"steps": ["Click Plus", "Fill Nume with Luca"]}))
+
+    monkeypatch.setattr("freefall.server.visual_plan.HermesPlanner.plan", plan)
+
+    # No field assignment was extracted. Earlier clicks cannot grant focus,
+    # even if the model insists on typing before clicking the field.
+    visual.scripts = [
+        "click 24 24",
+        'done "1: Counter 1"',
+        'type "Luca"',
+        "click 55 24",
+        'type "Luca"',
+        'done "2: Field contains Luca"',
+    ]
+    reader = FakeProvider(script="focused")
+    visual.focus_reader = lambda: reader
+
+    async def run():
+        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
+            session.cfg.provider = "ollama:fixture"
+            await send(ws, "input.text.append", text="Click Plus, then fill Nume with Luca", visual_action_limit=3)
+            await browser_step(ws, "click 24 24", 0)
+            await until(ws, "visual.plan", completed=1)
+            await browser_step(ws, "click 55 24", 1)
+            await browser_step(ws, 'type "Luca"', 2)
+            (done,) = (await until(ws, "computer.commands"))["cmds"]
+            assert done["line"] == 'done "2: Field contains Luca"'
+            await ack(ws, done)
+            await until(ws, "task.updated", state="done")
+            assert len(reader.calls) == 1
 
     asyncio.run(run())

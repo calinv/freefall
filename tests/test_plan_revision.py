@@ -44,10 +44,11 @@ def test_revision_sends_only_task_plan_and_remaining_budget(monkeypatch):
         return visual_plan.VisualPlan.parse(hermes_worker.plan_visual_task(**arguments))
 
     monkeypatch.setitem(sys.modules, "run_agent", SimpleNamespace(AIAgent=FakeAgent))
-    monkeypatch.setattr(visual_plan, "_request", request)
-    revision = asyncio.run(visual_plan.request_revision(run, model))
+    planner = visual_plan.HermesPlanner()
+    monkeypatch.setattr(planner, "_request", request)
+    revision = asyncio.run(planner.revise(run, model))
     assert run.current == "Check order"
     run.revise_remaining(revision.steps)
     assert run.current == "Check total"
     with pytest.raises(ValueError):
-        asyncio.run(visual_plan.request_revision(run, model))
+        asyncio.run(planner.revise(run, model))

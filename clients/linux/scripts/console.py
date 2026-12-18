@@ -199,11 +199,7 @@ class Console:
             if not self.private:
                 self.space.focus(win)
                 # The full-screen client doesn't know which app has focus.
-                # Resolve browser shortcuts here, then use the normal input gate.
-                if browser := browser_name(win):
-                    intent = instant.match(text, platform="linux", app=browser)
-                    if intent and intent.kind == "press":
-                        text = "press " + "+".join(intent.keys)
+                if browser_name(win):
                     text = BROWSER_REQUEST + text
             print(text, file=self.client.stdin, flush=True)
             status = self.client.stdout.readline()

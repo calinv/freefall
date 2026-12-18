@@ -1783,7 +1783,7 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
     return f"brain python: {exe} (Python {platform.python_version()}, {origin})"
 
 
-def exit_with_app(stdin=None) -> None:
+def exit_with_app(stdin=None, *, graceful=False) -> None:
     """Freefall.app keeps our stdin open; when the app goes away (even a crash
     or force quit) stdin closes and the brain it started exits with it, so a
     stale brain with old keys never outlives the app."""
@@ -1798,7 +1798,9 @@ def exit_with_app(stdin=None) -> None:
                 pass
         except (OSError, ValueError):
             pass
-        os.kill(os.getpid(), signal.SIGTERM)
+        # asyncio.run handles SIGINT by unwinding the server, including its
+        # private Hermes subprocess and temporary working directory.
+        os.kill(os.getpid(), signal.SIGINT if graceful else signal.SIGTERM)
 
     threading.Thread(target=watch, name="exit-with-app", daemon=True).start()
 
@@ -1819,7 +1821,7 @@ def cmd_serve(args):
     for note in serve_notes(cfg):
         print(f"note: {note}", flush=True)
     if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
-        exit_with_app()
+        exit_with_app(graceful=sys.platform == "linux" and os.getenv("FREEFALL_HERMES") == "1")
     from .audio import local_speech
 
     if local_speech.is_local(cfg.stt):

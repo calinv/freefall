@@ -143,7 +143,19 @@ impl Control {
     }
     fn shutdown(&self) {
         self.stop.store(true, SeqCst);
-        if let Some(mut child) = self.brain.lock().unwrap().take() {
+        let child = self.brain.lock().unwrap().take();
+        if let Some(mut child) = child {
+            // Closing the owner's pipe lets Brain reap the MCP worker and
+            // remove its private session directory before Brain exits.
+            if self.hermes && child.stdin.take().is_some() {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < deadline {
+                    if let Ok(Some(_)) = child.try_wait() {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+            }
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -174,8 +186,12 @@ impl Control {
         .env("FREEFALL_OWNER_BRAIN", &args.brain)
         .env("FREEFALL_DESKTOP_TRACE", "1")
         .env("FREEFALL_HERMES", if self.hermes { "1" } else { "0" })
-        .env("FREEFALL_DESKTOP_COMMAND_LOG", if log_commands { "1" } else { "0" })
-        .stdin(Stdio::null());
+        .env("FREEFALL_DESKTOP_COMMAND_LOG", if log_commands { "1" } else { "0" });
+        if self.hermes {
+            cmd.env("FREEFALL_EXIT_WITH_APP", "1").stdin(Stdio::piped());
+        } else {
+            cmd.stdin(Stdio::null());
+        }
         *slot = Some(
             cmd.spawn()
                 .map_err(|e| format!("Nu pot porni .venv/bin/freefall · {e}"))?,

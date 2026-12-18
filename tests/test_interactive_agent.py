@@ -1,6 +1,7 @@
 """Exercise the private Linux element planner over the real session protocol."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -223,13 +224,14 @@ def test_visual_does_not_run_tail_or_duplicate_from_next_plan(planner):
 
 
 def test_visual_move_uses_one_action_and_waits_for_a_new_frame(planner, monkeypatch):
+    classify(planner, "general")
     monkeypatch.setenv("FREEFALL_DESKTOP_TRACE", "1")
     planner.scripts = ["move 24 30\nclick 24 30\n", "move 24 30\n", "move 50 40\n"]
 
     async def run():
         async with client(**VISUAL) as (ws, session):
             session.cfg.provider = "ollama:fixture"
-            await send(ws, "input.text.append", text="Hover over the player", visual_action_limit=1)
+            await send(ws, "input.text.append", text="Move onto the player then click the icon", visual_action_limit=1)
             proposal = await until(ws, "visual.trace")
             assert proposal["verb"] == "move" and (proposal["x"], proposal["y"]) == (24, 30)
             safety = await until(ws, "computer.safety.started")
@@ -255,7 +257,7 @@ def test_visual_move_uses_one_action_and_waits_for_a_new_frame(planner, monkeypa
 def test_visual_shortcut_is_exact_and_uses_the_normal_input_gate(planner):
     async def run():
         async with client(**VISUAL) as (ws, _):
-            await send(ws, "input.text.append", text="Apasă tasta 8 o singură dată.", visual_action_limit=2)
+            await send(ws, "input.text.append", text="press 8", visual_action_limit=2)
             (press,) = (await until(ws, "computer.commands"))["cmds"]
             assert press["line"] == "press 8" and press["mode"] == "drive"
             await ack(ws, press)
@@ -277,6 +279,7 @@ def test_visual_mode_requires_full_screen_linux_drive(planner, cfg):
 
 
 def test_visual_browser_search_observes_each_input_before_finishing(planner):
+    planner.focus_reader = lambda: FakeProvider(script="focused")
     task = "navigheaza la google.com si cauta comparatie intre Tesla si BYD"
     lines = [
         "press ctrl+l",
@@ -327,7 +330,7 @@ def test_visual_stall_stops_only_the_request_and_keeps_console_ready(planner, re
             assert "no progress" in error["message"] and reply not in error["message"]
             await until(ws, "task.updated", state="stopped")
             assert len(planner.calls) == 4
-            await send(ws, "input.text.append", text="Apasă Ctrl+T", visual_action_limit=6)
+            await send(ws, "input.text.append", text="press ctrl+t", visual_action_limit=6)
             (next_command,) = (await until(ws, "computer.commands"))["cmds"]
             assert next_command["line"] == "press control+t"
             await ack(ws, next_command)
@@ -340,6 +343,15 @@ SEARCH = "navigheaza la google.com si pe urma cauta comparatie intre Tesla si BY
 ADDRESS = ["press ctrl+l", 'type "https://google.com"', "press return"]
 
 
+def classify(planner, kind, **fields):
+    planner.intent_reader = lambda: FakeProvider(script=json.dumps({"kind": kind, **fields}))
+
+
+def navigation(planner, address="google.com", query="comparatie intre Tesla si BYD"):
+    classify(planner, "navigate", address=address, query=query)
+    planner.focus_reader = lambda: FakeProvider(script="focused")
+
+
 async def browser_step(ws, line, index):
     (cmd,) = (await until(ws, "computer.commands"))["cmds"]
     assert cmd["seq"] == 17 + index and cmd["line"] == line
@@ -348,6 +360,7 @@ async def browser_step(ws, line, index):
 
 
 def test_navigation_blocks_tab_click_before_and_after_search(planner):
+    navigation(planner)
     planner.scripts = [
         "click 85 11\npress ctrl+tab\n",
         'type "comparatie intre Tesla si BYD"\n',
@@ -382,7 +395,12 @@ def test_navigation_blocks_tab_click_before_and_after_search(planner):
         ("Deschide file:///tmp/a", 6),
     ],
 )
-def test_bad_navigation_stops_before_input_or_model(planner, task, limit):
+def test_bad_navigation_stops_before_input_or_visual_planning(planner, task, limit):
+    if task == SEARCH:
+        navigation(planner)
+    else:
+        navigation(planner, address=task.split()[-1], query="")
+
     async def run():
         async with client(**VISUAL) as (ws, session):
             session.cfg.provider = "ollama:fixture"
@@ -394,6 +412,8 @@ def test_bad_navigation_stops_before_input_or_model(planner, task, limit):
 
 
 def test_failed_address_does_not_press_return_or_retry(planner):
+    navigation(planner)
+
     async def run():
         async with client(**VISUAL, confirmations=False) as (ws, session):
             session.cfg.provider = "ollama:fixture"
@@ -424,7 +444,11 @@ def test_navigation_restricts_model_to_user_query_and_single_submit():
     from freefall.commands import parse_line
     from freefall.server.interactive import BrowserNavigation
 
-    nav = BrowserNavigation.parse("Navighează la google.com și pe urmă caută comparație între Tesla și BYD")
+    nav = BrowserNavigation.from_intent(
+        "Navighează la google.com și pe urmă caută comparație între Tesla și BYD",
+        "google.com",
+        "comparație între Tesla și BYD",
+    )
     assert nav.url == "https://google.com"
     assert nav.query == "comparație între Tesla și BYD"
     for count in range(6):
@@ -435,6 +459,7 @@ def test_navigation_restricts_model_to_user_query_and_single_submit():
 
 
 def test_visual_hover_rejects_even_a_first_click(planner):
+    classify(planner, "hover")
     planner.scripts = ["click 24 30\n", "move 24 30\n", 'done "hovered"\n']
 
     async def run():
@@ -458,6 +483,7 @@ HOVER_PLUS = "muta cursorul in centrul butonului Plus fara clic"
 
 
 def test_hover_with_followup_keeps_the_no_click_constraint(planner):
+    classify(planner, "hover_check")
     planner.scripts = ["move 26 18", "click 26 18", 'done "Tooltip visible"']
 
     async def run():
@@ -477,6 +503,7 @@ def test_hover_with_followup_keeps_the_no_click_constraint(planner):
 
 
 def test_visual_browser_hover_finishes_before_replanning_and_allows_next_click(planner):
+    classify(planner, "hover")
     planner.scripts = ["move 26 18\nmove 26 18\nclick 26 18\n", "click 26 18\n", 'done "clicked"\n']
 
     async def run():
@@ -493,6 +520,7 @@ def test_visual_browser_hover_finishes_before_replanning_and_allows_next_click(p
             assert len(planner.calls) == 1
             assert [v for _, v, _ in session.acted] == ["move"]
 
+            classify(planner, "general")
             await send(ws, "input.text.append", text="Apasă Plus", visual_action_limit=6)
             (click,) = (await until(ws, "computer.commands"))["cmds"]
             assert click["line"] == "click 26 18" and click["seq"] == 18
@@ -511,6 +539,7 @@ def test_visual_browser_hover_finishes_before_replanning_and_allows_next_click(p
 
 @pytest.mark.parametrize("ok", [False, True], ids=["failed-move", "no-fresh-frame"])
 def test_visual_hover_requires_success_and_fresh_frame(planner, monkeypatch, ok):
+    classify(planner, "hover")
     planner.scripts = ["move 26 18\n"]
 
     async def run():
@@ -591,8 +620,10 @@ def test_state_changes_use_the_same_visual_path(planner, monkeypatch, task):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("task", ["Pune pauză la Spotify.", "Turn on notification alerts"])
-def test_uncertain_state_can_ask_without_input(planner, task):
+@pytest.mark.parametrize(
+    "task", ["Pune pauză la Spotify.", "Turn on notification alerts", "Apasă tasta 8 o singură dată.", "Scrie „Maria”"]
+)
+def test_natural_language_allows_the_planner_to_ask_before_input(planner, task):
     planner.scripts = ['say "Which control?"']
 
     async def run():
@@ -686,5 +717,34 @@ def test_visual_initial_format_repair_is_bounded_and_never_replays_input(planner
             await until(ws, "task.updated", state="stopped")
             assert [v for _, v, _ in session.acted] == ["click"]
             assert len(planner.calls) == 9
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        '{"kind":"general","kind":"conditional"}',
+        '{"kind":"general","commands":["click 1 2"]}',
+        '{"kind":"other"}',
+        '{"kind":"navigate","address":"example.com","query":""}',
+        '{"kind":"navigate","address":"not-example.com","query":"fabricated"}',
+        '{"kind":"navigate","address":"not-example.com","query":null}',
+        "click 1 2",
+    ],
+)
+def test_invalid_classification_stops_before_visual_planning(planner, reply):
+    reader = FakeProvider(script=reply)
+    planner.intent_reader = lambda: reader
+
+    async def run():
+        async with client(**VISUAL, confirmations=False) as (ws, session):
+            session.cfg.provider = "ollama:fixture"
+            await send(
+                ws, "input.text.append", text="Visite not-example.com", visual_action_limit=6, visual_browser=True
+            )
+            await until(ws, "task.updated", state="stopped")
+            assert not planner.calls and not session.acted
+            assert len(reader.calls) == 1 and reader.calls[0]["images"] == 0
 
     asyncio.run(run())

@@ -82,7 +82,7 @@ def test_monitor_shared_once_across_input_modes_requests_and_apps(control):
     assert "--interactive-visual" in cmd and "--private" not in cmd
     assert "FREEFALL_WINDOW_TITLE" not in env
     assert session.stdin.getvalue().splitlines() == [
-        console.BROWSER_REQUEST + "press control+t",
+        console.BROWSER_REQUEST + "Deschide un tab nou",
         "Apasă Ctrl+N",
         console.BROWSER_REQUEST + "Închide tabul",
     ]
@@ -92,7 +92,7 @@ def test_monitor_shared_once_across_input_modes_requests_and_apps(control):
     session.close.assert_called_once()
 
 
-def test_new_tab_shortcut_requires_a_browser_and_an_exact_request(control):
+def test_new_tab_requests_are_forwarded_verbatim(control):
     ui, sessions = control
     ui.command("1")
     ui.command("Deschide o filă nouă.")
@@ -101,11 +101,11 @@ def test_new_tab_shortcut_requires_a_browser_and_an_exact_request(control):
     ui.command("Folosește Kate")
     ui.command("Deschide un tab nou")
     assert sessions[0][2].stdin.getvalue().splitlines() == [
-        console.BROWSER_REQUEST + "press control+t",
+        console.BROWSER_REQUEST + "Deschide o filă nouă.",
         console.BROWSER_REQUEST + more,
         "Deschide un tab nou",
     ]
-    assert visual_shortcut("press control+t").keys == ("control", "t")
+    assert visual_shortcut("Deschide o filă nouă.") is None
 
 
 def test_private_rebinds_only_on_new_target(control, desktop):
@@ -193,11 +193,19 @@ def test_confirmation_is_bound_to_a_single_request(control, reply, verb):
     assert ui.client.stdin.getvalue().endswith(f"{verb} {key}\n")
 
 
-def test_only_literal_keyboard_instructions_match_shortcuts():
-    assert visual_shortcut("Apasă tasta 8").keys == ("8",)
-    assert visual_shortcut("Apasă Ctrl+N.").keys == ("control", "n")
-    assert visual_shortcut("Scrie „Maria”").text == "Maria"
-    for request in ("Apasă Plus", "Dă click pe 7", "Apasă tasta 8 apoi adună 2", 'Scrie "Maria" în formular'):
+def test_only_explicit_key_commands_match_shortcuts():
+    assert visual_shortcut("press 8").keys == ("8",)
+    assert visual_shortcut("press ctrl+t").keys == ("control", "t")
+    for request in (
+        "Apasă tasta 8",
+        "Apasă Ctrl+N.",
+        "Scrie „Maria”",
+        'type "Maria"',
+        "Apasă Plus",
+        "Dă click pe 7",
+        "Apasă tasta 8 apoi adună 2",
+        'Scrie "Maria" în formular',
+    ):
         assert visual_shortcut(request) is None
 
 
@@ -207,7 +215,7 @@ def test_explicit_physical_keyboard_is_not_an_app_switch(control):
     text = "Folosește tastatura fizică pentru a apăsa tasta 8 o singură dată."
     ui.command(text)
     assert sessions[0][2].stdin.getvalue() == console.BROWSER_REQUEST + text + "\n"
-    assert visual_shortcut(text).keys == ("8",)
+    assert visual_shortcut(text) is None
 
 
 def test_native_wayland_window_matches_application_desktop_id(control, desktop, monkeypatch):

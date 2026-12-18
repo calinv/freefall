@@ -259,15 +259,20 @@ profiles use `qwen3-vl:30b-a3b-instruct` for planning. No automatic
 switch to another model occurs on failure.
 
 Before starting control, check **Planificator local Hermes** in the
-history panel. Brain sends the request text and physical action limit
-to the temporary local planner via MCP over stdio. The selected visual
+history panel. Brain starts one private Hermes MCP server when the Linux
+control session opens. Plans and revisions share that process over stdio.
+There is no additional listening port. Each request gets a fresh agent
+context to keep unrelated instructions separate. Brain sends Hermes the
+goal, action limit and, for revisions, plan progress. The selected visual
 model receives the original request, current milestone and screen.
+Stop closes the server. If planning is interrupted or the connection is
+lost, the next request can start a fresh process without replaying input.
 The checklist reflects the visual model's assessment of each outcome.
 All milestones share the original action limit. Stop sharing to change
 the planner. The checkbox resets when the session ends.
 
 Direct shortcuts, local window selection, constrained browser navigation,
-single-field text entry, simple conditional actions and hover-only requests
+simple conditional actions and hover-only requests
 keep their existing execution paths.
 Other visual requests start with a plan of up to eight milestones. If planning
 fails, Freefall stops the request before posting input. It never grants
@@ -348,9 +353,12 @@ Folosește KCalc
 Închide KCalc
 ```
 
-Explicit key presses, shortcuts and quoted typing use Freefall's instant
-commands and safety gate. In a recognized browser, `Deschide un tab nou`
-uses Ctrl+T. For a literal HTTP(S) destination, such as `Navighează la
+Only explicit protocol chords such as `press ctrl+t` take the instant
+keyboard path. Browser requests such as `Deschide un tab nou` stay in
+the user's words. The visual provider classifies the request and checks
+focus on a fresh image before typing, including quoted text. These checks
+can add model calls, including when using the Codex profile.
+For a literal HTTP(S) destination, such as `Navighează la
 google.com și pe urmă caută comparație între Tesla și BYD`, the client
 reports a browser for that request only. Freefall uses Ctrl+L, types the
 address, and presses Enter. Each input goes through the safety gate and

@@ -41,7 +41,7 @@ import json
 import os
 import re
 import subprocess
-from copy import deepcopy
+from copy import copy, deepcopy
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -765,9 +765,16 @@ class ChatGPTProvider:
     """Plans with the user's ChatGPT plan through their own Codex CLI."""
 
     commands_only = True  # Every turn is routed through the Freefall command tool.
+
     supports_images = True
     supports_audio_in = False
     coordinate_space = "pixels"
+
+    def intent_reader(self):
+        return copy(self)
+
+    def focus_reader(self):
+        return copy(self)
 
     def __init__(
         self,

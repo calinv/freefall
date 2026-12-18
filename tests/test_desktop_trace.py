@@ -7,7 +7,7 @@ import pytest
 
 from brain_host import as_brain_host
 from freefall.providers.fake import FakeProvider
-from test_interactive_agent import SEARCH, VISUAL
+from test_interactive_agent import SEARCH, VISUAL, navigation
 from test_server import ack, client, send, until
 from test_settle_race import frame
 
@@ -55,7 +55,7 @@ def test_trace_identifies_commands_and_redacts_skipped_text(monkeypatch):
 def test_declined_instant_chord_is_blocked_with_same_id():
     async def run():
         async with client(**VISUAL) as (ws, _):
-            await send(ws, "input.text.append", text="Apasă Ctrl+W", visual_action_limit=2)
+            await send(ws, "input.text.append", text="press ctrl+w", visual_action_limit=2)
             proposal = await until(ws, "visual.trace")
             assert proposal["source"] == "instant" and proposal["keys"] == "control+w"
             assert proposal["ms"] == 0
@@ -68,7 +68,11 @@ def test_declined_instant_chord_is_blocked_with_same_id():
     asyncio.run(run())
 
 
-def test_prepared_keyboard_step_is_distinct_from_model():
+def test_prepared_keyboard_step_is_distinct_from_model(monkeypatch):
+    planner = FakeProvider()
+    navigation(planner)
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
     async def run():
         async with client(**VISUAL) as (ws, session):
             session.cfg.provider = "ollama:fixture"

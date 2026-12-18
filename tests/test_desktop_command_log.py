@@ -68,11 +68,11 @@ def test_both_flags_required(history, monkeypatch, flag):
 def test_command_survives_declined_confirmation(history):
     async def run():
         async with client(**VISUAL) as (ws, _):
-            await send(ws, "input.text.append", text="Apasă Ctrl+W", visual_action_limit=2)
+            await send(ws, "input.text.append", text="press ctrl+w", visual_action_limit=2)
             confirmation = await until(ws, "confirm.request")
             await send(ws, "confirm.reply", confirm_id=confirmation["confirm_id"], approved=False)
             await until(ws, "task.updated", state="stopped")
-            assert json.loads(history.read_text())["text"] == "Apasă Ctrl+W"
+            assert json.loads(history.read_text())["text"] == "press ctrl+w"
 
     asyncio.run(run())
 

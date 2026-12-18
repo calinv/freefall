@@ -22,8 +22,17 @@ from ..tasks.execution import EvidenceSource, Execution
 from ..tasks.routines import Recording
 from ..capture.ring import shows_after
 from .conditional import ConditionalInput, check_target, request_key
-from .interactive import ConditionalAction, ElementRequest, FieldEntry, InputPolicy, PointerOnly, input_policy
-from .visual_plan import accepts_evidence, milestone_hint, planner_model, request_plan, request_revision
+from .interactive import (
+    BrowserNavigation,
+    ConditionalAction,
+    ElementRequest,
+    FieldEntry,
+    InputPolicy,
+    PointerOnly,
+    input_policy,
+)
+from .observation import focused_editor
+from .visual_plan import accepts_evidence, milestone_hint, planner_model
 
 
 def target(cmd, frame):
@@ -439,6 +448,8 @@ class SessionBrain(Brain):
         self._prior_inputs = []
         self._verification_failure = None
         self._conditional_input = None
+        self._typing_pending = False
+        self._field_steps: dict[int, FieldEntry] = {}
         if isinstance(self.executor, WireSink):
             self.executor.counts_as_action = self.counts_as_action
             self.executor.stopping = self._stopping
@@ -451,6 +462,23 @@ class SessionBrain(Brain):
     @property
     def _policy_count(self):
         return self.execution.step_actions if self.execution else 0
+
+    def _has_focus_action(self):
+        if not self._policy_count or not self.last_visual:
+            return False
+        verb, args = self.last_visual
+        if verb == "click":
+            return args["button"] == "left" and args["count"] == 1
+        if verb == "press":
+            return tuple(args["keys"]) in {
+                ("tab",),
+                ("shift", "tab"),
+                ("ctrl", "l"),
+                ("ctrl", "f"),
+                ("control", "l"),
+                ("control", "f"),
+            }
+        return False
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -574,10 +602,14 @@ class SessionBrain(Brain):
             # Never run the tail of a plan against the pre-action table. Even
             # "done" in that tail assumes the discarded actions took place.
             outside_policy = self.policy and not self.policy.permits(cmd, self._policy_count)
+            needs_focus = self.policy is None and cmd.verb == "type" and not self._has_focus_action()
+            premature_done = self._typing_pending and cmd.verb == "done"
             if (
                 self._discard_tail
+                or premature_done
                 or cmd.verb not in allowed
                 or outside_policy
+                or needs_focus
                 or (self._turn_mutated and cmd.verb != "done")
             ):
                 if assessment:
@@ -589,14 +621,21 @@ class SessionBrain(Brain):
                     reason = "limit"
                 await self._trace(cmd, timing, frame, reason=reason)
                 if not self._discard_tail:
-                    self._visual_skip = (
-                        f"blocked by request constraint ({cmd.verb})" if outside_policy else "unsupported command"
-                    )
-                    self.feedback.append(
-                        "Nothing was sent. " + self.policy.hint(self._policy_count)
-                        if outside_policy
-                        else "Remaining lines skipped. Replan from the current screenshot using one action."
-                    )
+                    if needs_focus or premature_done:
+                        self._typing_pending = True
+                        self._visual_skip = "typing blocked before focus"
+                        self.feedback.append(
+                            "Nothing was typed. Return click X Y inside the intended editable field first. "
+                            "Do not type or finish until focus is verified."
+                        )
+                    elif outside_policy:
+                        self._visual_skip = f"blocked by request constraint ({cmd.verb})"
+                        self.feedback.append("Nothing was sent. " + self.policy.hint(self._policy_count))
+                    else:
+                        self._visual_skip = "unsupported command"
+                        self.feedback.append(
+                            "Remaining lines skipped. Replan from the current screenshot using one action."
+                        )
                 self._discard_tail = True
                 return
             if (
@@ -683,6 +722,15 @@ class SessionBrain(Brain):
         if self.refuses_long_type(cmd, timing, assessment):
             await self._trace(cmd, timing, frame, reason="limit")
             return  # too long for Windows Drive: no command id, the model splits it next turn
+        if cmd.verb == "type" and self.cfg.visual_limit is not None and not await self._verify_focus(frame):
+            if assessment:
+                assessment.cancel()
+            self._not_run(cmd)
+            timing.extra["skipped"] = True
+            self._verification_failure = "Nu pot confirma focusul în câmpul cerut. Nu am trimis textul."
+            self.killswitch.trigger(self._verification_failure)
+            await self._trace(cmd, timing, frame, reason="withdrawn")
+            return
         conditional = None
         if isinstance(self.policy, ConditionalAction) and self.counts_as_action(cmd) and not self._releasing:
             conditional = ConditionalInput.planned(frame, cmd)
@@ -845,6 +893,30 @@ class SessionBrain(Brain):
                 await self.report(t)
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
+    async def _verify_focus(self, frame):
+        # A newly loaded page may autofocus its search box. Require the same
+        # independent visual confirmation as for an explicit focus action.
+        search = isinstance(self.policy, BrowserNavigation) and self._policy_count == 3 and self.policy.query
+        if self._stopping() or not (self._has_focus_action() or search):
+            return False
+        reader_factory = getattr(self.provider, "focus_reader", None)
+        if reader_factory is None:
+            return False
+        verb, args = self.last_visual
+        point = (args["x"], args["y"]) if verb == "click" else None
+        goal = self.policy.label if isinstance(self.policy, FieldEntry) else self.execution.current
+        if isinstance(self.policy, BrowserNavigation):
+            goal = "Page search input" if search else "Browser address bar"
+        latest = self.ring.newest()
+        if latest is None or latest.seq < frame.seq or self.executor.s.frame_hold(frame) is not None:
+            return False
+        try:
+            matched = await focused_editor(reader_factory(), latest, point, goal)
+        except Exception:
+            matched = False
+        self.visual_log(f"visual focus · confirmed={matched} · frame #{latest.seq}")
+        return matched and not self._stopping() and self.executor.s.frame_hold(latest) is None
+
     async def _check_conditional_input(self, candidate, frame):
         session = self.executor.s
         previous = session.conditional_inputs.get(request_key(self.task))
@@ -918,7 +990,7 @@ class SessionBrain(Brain):
         self._visual_skip = None
         run = self.execution
         if run and run.milestones:
-            self.policy = FieldEntry.for_milestone(run.objective, run.current or "")
+            self.policy = self._field_steps.get(run.completed)
             if self.policy and run.remaining + run.step_actions < self.policy.minimum_actions:
                 self.killswitch.trigger("interactive action limit reached before field entry")
                 return 0, True
@@ -1005,6 +1077,8 @@ class SessionBrain(Brain):
             return result
         run.record_action(self._seq_at_mutation)
         if self.cfg.visual_limit is not None:
+            if self._last_mutating_cmd.verb == "type":
+                self._typing_pending = False
             self.last_visual = self._last_mutating_cmd.verb, self._last_mutating_cmd.args
             if run.milestones and not self._revision_attempted:
                 self._prior_inputs.append(self.last_visual)
@@ -1081,13 +1155,24 @@ class SessionBrain(Brain):
                     self.feedback.append("No actions left. Only reply done if complete, otherwise say what is missing.")
         return result
 
+    async def _identify_fields(self, run: Execution) -> None:
+        # Local text classification is read-only. Never start another model
+        # or make an extra hosted request to interpret a field assignment.
+        make_reader = getattr(self.provider, "target_reader", None)
+        reader = make_reader() if make_reader else None
+        if reader is not None:
+            pending = run.steps[run.completed :]
+            fields = await FieldEntry.identify(reader, run.objective, pending)
+            self._field_steps = {run.completed + i: entry for i, entry in fields.items()}
+
     async def _revise(self, run: Execution) -> None:
         self._revision_attempted = True
         try:
-            revision = await request_revision(run, planner_model(self.provider.name))
+            revision = await self.executor.s.hermes.revise(run, planner_model(self.provider.name))
             if self._stopping():
                 return
             run.revise_remaining(revision.steps)
+            await self._identify_fields(run)
         except Exception:
             self.killswitch.trigger("Hermes nu a putut revizui pașii rămași în limitele cererii.")
             return
@@ -1129,9 +1214,16 @@ class SessionBrain(Brain):
     async def run(self, task):
         if self.cfg.visual_limit is not None:
             try:
-                self.policy = input_policy(task, browser=self.visual_browser)
-            except ValueError as exc:
-                return RunResult("stopped", summary=str(exc))
+                # A repeated request cannot escape its original single-input
+                # constraint through a different model classification.
+                if request_key(task) in self.executor.s.conditional_inputs:
+                    self.policy = ConditionalAction()
+                else:
+                    self.policy = await input_policy(self.provider, task, browser=self.visual_browser)
+            except Exception:
+                return RunResult("stopped", summary="Nu am putut stabili acțiunile permise pentru această cerere.")
+            if self._stopping():
+                return RunResult("stopped", summary="interrupted while reading request")
             if self.policy:
                 needed = self.policy.minimum_actions
                 turns = needed + 1 + int(self._needs_inspection)
@@ -1145,10 +1237,10 @@ class SessionBrain(Brain):
         milestones = ()
         # Leave narrowly constrained, deterministic paths intact. Hermes has
         # no command channel and cannot grant another action budget.
-        if self.cfg.visual_limit is not None and os.getenv("FREEFALL_HERMES") == "1" and self.policy is None:
+        if self.cfg.visual_limit is not None and self.executor.s.hermes is not None and self.policy is None:
             await self._publish_plan()
             try:
-                plan = await request_plan(task, self.cfg.visual_limit, planner_model(self.provider.name))
+                plan = await self.executor.s.hermes.plan(task, self.cfg.visual_limit, planner_model(self.provider.name))
                 milestones = plan.steps
             except Exception:
                 return RunResult(
@@ -1160,6 +1252,17 @@ class SessionBrain(Brain):
         limit = self.element_request.limit if self.element_request else self.cfg.visual_limit
         if limit is not None:
             self.execution = Execution(task, limit, milestones)
+            if self.cfg.visual_limit is not None and self.policy is None:
+                try:
+                    await self._identify_fields(self.execution)
+                except Exception:
+                    return RunResult("unverified", error="Nu am putut verifica instrucțiunile pentru câmpuri.")
+                if self._stopping():
+                    return RunResult("stopped", summary="interrupted while reading field assignments")
+                if not milestones:
+                    self.policy = self._field_steps.get(0)
+                    if self.policy and (limit < self.policy.minimum_actions or self.cfg.max_turns < 3):
+                        return RunResult("stopped", summary="request needs 2 actions and 3 turns")
             if milestones:
                 await self._publish_plan()
         result = await super().run(task)

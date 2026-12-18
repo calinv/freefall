@@ -19,6 +19,7 @@ from test_settle_race import frame
 def model(monkeypatch):
     as_brain_host(monkeypatch, "linux")
     provider = FakeProvider()
+    provider.intent_reader = lambda: FakeProvider(script='{"kind":"conditional"}')
     provider.commands_only = True
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: provider)
     return provider
@@ -47,6 +48,7 @@ def test_repeat_cannot_click_elsewhere_when_control_still_shows_result(model, re
     async def run():
         async with client(**VISUAL, confirmations=False) as (ws, session):
             await pause_once(ws, session, model)
+            model.intent_reader = lambda: FakeProvider(script='{"kind":"general"}')
             if changed_elsewhere:
                 screen = Image.new("RGB", (128, 96), "red")
                 screen.paste("blue", (96, 64, 128, 96))
@@ -69,6 +71,7 @@ def test_repeat_can_click_when_control_returns_to_original_state(model):
     async def run():
         async with client(**VISUAL, confirmations=False) as (ws, session):
             await pause_once(ws, session, model)
+            model.intent_reader = lambda: FakeProvider(script='{"kind":"general"}')
             await frame(ws, 19, 2.5, "white", captured=2.5)
             await send(ws, "input.text.append", text=MUSIC + ".", visual_action_limit=6)
             await browser_step(ws, "click 24 24", 2)
@@ -139,5 +142,6 @@ def test_declined_step_does_not_consume_the_next_request(model):
             assert not session.conditional_inputs
             model.calls.clear()
             await pause_once(ws, session, model)
+            model.intent_reader = lambda: FakeProvider(script='{"kind":"general"}')
 
     asyncio.run(run())

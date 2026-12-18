@@ -73,6 +73,16 @@ class OpenAICompatibleProvider:
         self.timing = StreamTiming()
         self.coordinate_space = model_space(model)
 
+    _classifying = False
+
+    def intent_reader(self):
+        reader = copy(self)
+        reader._classifying = True
+        return reader
+
+    def focus_reader(self):
+        return copy(self)
+
     def target_reader(self):
         """A separate stream on the same local model, with independent timing."""
         if self.vendor == "ollama" and _is_loopback(urlsplit(self.base_url).hostname):
@@ -96,6 +106,8 @@ class OpenAICompatibleProvider:
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
         p = build_payload(self.model, messages, images, max_tokens)
+        if self._classifying and self.vendor == "ollama":
+            p["temperature"] = 0
         if command := self._visual_command(messages):
             instruction = _qwen.RETRY_INSTRUCTION if command.retry_unreadable else _qwen.INSTRUCTION
             p["messages"][messages.index(command)]["content"] = instruction + command.content

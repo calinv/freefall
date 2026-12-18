@@ -10,7 +10,11 @@ Planificatorul primește obiectivul și limitele. Propunerile lui nu modifică d
 
 ## Implementarea locală
 
-[Hermes](../../src/freefall/server/hermes_worker.py) propune inițial până la opt pași, prin MCP pe intrarea și ieșirea standard. Procesul folosește un director temporar, fără instrumente de execuție sau capturi de ecran. [Brain](../../src/freefall/server/visual_plan.py) validează forma planului. Un plan nevalid oprește cererea.
+Când opțiunea **Planificator local Hermes** este activă, [Brain](../../src/freefall/server/visual_plan.py) pornește un singur [server MCP Hermes](../../src/freefall/server/hermes_worker.py) la deschiderea sesiunii vizuale autorizate. Procesul folosește un director temporar și o conexiune privată prin intrarea și ieșirea standard. Singura destinație de rețea este Ollama local, la `127.0.0.1:11434`. Nu trebuie pornit manual un serviciu suplimentar.
+
+Serverul încarcă biblioteca Hermes o dată. Fiecare plan și fiecare revizuire au un context de conversație propriu, deoarece agentul memorează instrucțiunile primite. Planificatorul primește text și propune până la opt obiective. Brain validează planul și trimite modelului vizual captura curentă, cererea și pasul activ. Un plan nevalid oprește cererea înainte de input.
+
+La **Stop**, Brain închide serverul și șterge directorul temporar. Anularea în timpul planificării sau pierderea conexiunii poate necesita un proces nou la cererea următoare. O cerere întreruptă nu se retrimite automat.
 
 Profilul desktop Qwen3-VL 8B folosește același model local pentru planificare și interpretarea capturilor. La fel funcționează profilul 30B. Apelurile se fac succesiv. În profilul vizual Codex, Hermes folosește local Qwen 30B, iar modelul vizual primește separat cererea și capturile. Testele locale din acest proiect folosesc numai Ollama, implicit 8B. Nu selectăm automat alt model la eroare.
 

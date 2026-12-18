@@ -251,10 +251,6 @@ def dispatch(request, stream, *, system=None):
             return space.geometry(win, points=request["points"])
         return {"cursor": space.check_points(win, request["points"])}
     browser = console.browser_name(win)
-    if browser and text:
-        intent = console.instant.match(text, platform="linux", app=browser)
-        if intent and intent.kind == "press":
-            text = "press " + "+".join(intent.keys)
     reply = {"browser": bool(browser), "text": text}
     if geometry:
         reply.update(space.geometry(win))

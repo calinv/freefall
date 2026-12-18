@@ -22,9 +22,13 @@ Pentru fiecare pas alegem separat cum observăm ținta, cum acționăm și cum v
 
 [Starea cererii](../../src/freefall/tasks/execution.py) urmărește bugetul și observația în așteptare. [Regulile de input](../../src/freefall/server/interactive.py) restrâng cererile explicite, de exemplu mișcarea cursorului fără clic sau introducerea unei adrese autorizate. [Dispecerul](../../src/freefall/server/dispatch.py) aplică restricțiile și păstrează mecanismul de siguranță.
 
+## Interpretarea unei cereri vizuale
+
+Consola și clientul desktop păstrează formularea cererilor vizuale din browser. O scurtătură în sintaxa protocolului, precum `press ctrl+t`, poate trece direct la verificarea de siguranță. Pentru restul, Brain cere modelului selectat să clasifice textul separat de captură. Acceptă doar o structură JSON validă. Verifică dacă adresa și termenii de căutare provin din cerere. O clasificare greșită, dar validă, rămâne posibilă. Pe profilul Codex, clasificarea și confirmarea focusului consumă apeluri suplimentare.
+
 ## Schimbare condiționată de starea vizibilă
 
-Două butoane diferite pot controla aceeași stare. Pentru cererile vizuale simple care încep cu „Dacă”, „Doar dacă”, „If” sau „Only if”, Brain permite cel mult un clic stânga simplu sau o comandă de tastatură, indiferent de coordonate. Secvențele explicite marcate cu „apoi”, „pe urmă”, „and then” sau expresii echivalente recunoscute rămân la planificatorul obișnuit. Limita se aplică unei singure cereri.
+Două butoane diferite pot controla aceeași stare. Pentru o cerere clasificată drept schimbare condiționată, Brain permite cel mult un clic stânga simplu sau o comandă de tastatură, indiferent de coordonate. Repetarea unei cereri deja executate păstrează această restricție pe durata prezenței sale în istoricul sesiunii.
 
 Cu Qwen, Brain cere mai întâi modelului o comparație între acțiunea oferită de pictogramă și cea cerută. Această etapă consumă o tură și nu poate trimite comenzi. Dacă butonul oferă deja acțiunea inversă, Brain lasă starea intactă. O comparație ambiguă, contradictorie sau incompletă oprește cererea fără input. Furnizorii care emit exclusiv comenzi fac evaluarea inițială în turul de planificare.
 
@@ -42,4 +46,4 @@ Pentru o cerere simplă precum „Scrie Ana în câmpul Prenume”, Brain verifi
 
 În modul vizual, modelul interpretează conturul câmpului, cursorul și valoarea afișată. Brain nu poate demonstra identitatea câmpului doar din coordonatele clicului. Dacă imaginea rămâne identică după tastare, oprește cererea fără repetare. Când este activată [verificarea AT-SPI](verification.md), apariția textului este verificată separat la final.
 
-Regula acoperă formulări directe în română și engleză. Cererile compuse rămân la planificator. Pentru a introduce text literal în locul deja selectat, folosește o comandă fără destinație precum `Scrie „Ana”`.
+Cu Ollama local, modelul extrage eticheta și valoarea din cererea originală și le asociază pasului corespunzător. Brain validează fiecare text extras. Înainte de orice comandă vizuală `type`, [verificarea focusului](../../src/freefall/server/observation.py) cere separat modelului vizual să confirme câmpul activ pe o captură nouă, chiar dacă nu s-a extras o etichetă. După clic, modelul vede un decupaj mărit în jurul punctului apăsat. După o scurtătură de focus sau încărcarea unei pagini cu un câmp de căutare activ automat, vede captura întreagă. Un clic dintr-un pas anterior al planului nu autorizează tastarea. Dacă modelul nu poate confirma focusul, Brain oprește cererea fără să trimită textul.

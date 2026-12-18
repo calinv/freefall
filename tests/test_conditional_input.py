@@ -21,6 +21,7 @@ OPPOSITE = '{"visible":"enable","requested":"disable","relation":"opposite"}'
 def model(monkeypatch):
     as_brain_host(monkeypatch, "linux")
     provider = FakeProvider()
+    provider.intent_reader = lambda: FakeProvider(script='{"kind":"conditional"}')
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: provider)
     return provider
 
@@ -81,6 +82,7 @@ def test_failed_verification_stops_only_this_request(model):
             await until(ws, "computer.label.updated", label="Listening")
             model.calls.clear()
             model.scripts = ["click 24 24", "click 55 24", DONE]
+            model.intent_reader = lambda: FakeProvider(script='{"kind":"general"}')
             await send(ws, "input.text.append", text="Click Plus then Minus", visual_action_limit=6)
             await browser_step(ws, "click 24 24", 1)
             await browser_step(ws, "click 55 24", 2)
@@ -90,6 +92,7 @@ def test_failed_verification_stops_only_this_request(model):
 
 
 def test_explicit_sequence_can_still_click_two_controls(model):
+    model.intent_reader = lambda: FakeProvider(script='{"kind":"general"}')
     model.scripts = ["click 24 24", "click 55 24", DONE]
 
     async def run():
