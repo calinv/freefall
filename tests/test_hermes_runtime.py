@@ -46,9 +46,9 @@ def test_desktop_tool_and_screen_history(monkeypatch, extra):
             tool("freefall", line='type "text"', focused="true")
             tool("freefall", line="click 10 20\nclick 30 40")
             send.assert_not_called()
-            tool("freefall", line="inspect 10 20 30 40")
+            tool("freefall", line="inspect 10 20 30 40", plan=["Inspect", "Fill field"])
             assert messages[-1]["content"][-1]["image_url"]["url"].endswith(",detail")
-            tool("freefall", line="click 10 20")
+            tool("freefall", line="click 10 20", plan=["bad\ncaption"])
             tool("freefall", line='type "text"', focused=True)
             assert "task" in messages[0]["content"]
             assert "base64,detail" not in str(messages)
@@ -89,12 +89,12 @@ def test_desktop_tool_and_screen_history(monkeypatch, extra):
     else:
         assert worker._run(request, send) == "OK"
     expected = [
-        call(type="action", line="inspect 10 20 30 40"),
-        call(type="action", line="click 10 20"),
-        call(type="action", line='type "text"'),
+        call(type="action", line="inspect 10 20 30 40", goal="requested change", plan=["Inspect", "Fill field"]),
+        call(type="action", line="click 10 20", goal="requested change"),
+        call(type="action", line='type "text"', goal="requested change"),
     ]
     if retry:
-        expected.append(call(type="action", line=extra))
+        expected.append(call(type="action", line=extra, goal="requested change"))
     assert send.call_args_list == expected
     close.assert_called_once_with()
 

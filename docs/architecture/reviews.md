@@ -6,6 +6,12 @@
 
 > Recenziile istorice care menționează planificarea sau revizuirea pașilor prin Hermes descriu prototipul retras. Rezultatele respective nu evaluează [Hermes Agent](planning.md).
 
+## Planul Hermes și istoricul din clientul Linux
+
+Am verificat transmiterea planului și a scopului prin același flux de diagnostic folosit pentru coordonate. Testele acoperă alegerea cererii, o încercare blocată, limita de repetări, ștergerea la Stop și excluderea descrierilor din jurnalul tehnic. Planul rămâne separat de comenzile pe care clientul le poate executa.
+
+În probele cu pictograme și Qwen3-VL 8B, impunerea listei la fiecare apel a provocat repetarea ultimei ținte. Am păstrat lista opțională și afișăm scopul fiecărei încercări când lista lipsește. Au trecut cele două variante cu un singur buton de redare. În proba separată cu două butoane sincronizate, modelul a enumerat corect pașii, dar a interpretat greșit starea inițială și a sărit primul pas. Nu am validat Spotify pe desktopul real.
+
 ## Capturile din Brain și deciziile Hermes după o acțiune
 
 Am reprodus retrimiterea aceleiași imagini după blocarea unui clic repetat. Brain oferă acum cea mai recentă captură disponibilă și păstrează separat imaginea folosită pentru verificarea focusului. Am verificat că o repetare blocată nu consumă buget și că simpla actualizare a capturii nu permite tastarea într-un câmp schimbat.

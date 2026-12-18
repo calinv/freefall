@@ -114,6 +114,16 @@ def test_bad_frames_are_rejected():
     assert errors({"type": "unknown.event", "data": {}})
 
 
+def test_visual_trace_plan_and_goal_bounds():
+    trace = dict(phase="proposed", seq=1, cmd_id="c1", verb="click", source="model", ms=1)
+    for fields in ({}, {"plan": ["a"]}, {"goal": "a"}, {"plan": ["a" * 160] * 12, "goal": "a" * 160}):
+        assert not errors(envelope("visual.trace", trace | fields))
+    for plan in ([], ["a"] * 13, [""], ["a" * 161], [{"task": "a"}], "a"):
+        assert errors(envelope("visual.trace", dict(trace, plan=plan)))
+    for goal in ("", "a" * 161, ["a"]):
+        assert errors(envelope("visual.trace", dict(trace, goal=goal)))
+
+
 def test_visual_verification_fields():
     assert "visual.verify" in SPEC["x-capabilities"]
     request = {"request_id": "0123456789abcdef" * 2}

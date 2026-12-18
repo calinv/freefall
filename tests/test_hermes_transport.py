@@ -1,6 +1,7 @@
 """Exercise the actual pipe with an isolated, dependency-free stand-in worker."""
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -108,6 +109,10 @@ def test_queued_reply_cannot_cross_task_boundary(worker, task):
         ('{"type":"action","line":"private","line":"observe"}', 0),
         ('{"type":"action","line":"observe\\nclick 1 1"}', 0),
         ('{"type":"action","line":"observe","extra":1}', 0),
+        ('{"type":"action","line":"observe","plan":["step",3]}', 0),
+        ('{"type":"action","line":"observe","goal":"a\\nb"}', 0),
+        (json.dumps({"type": "action", "line": "observe", "plan": ["x"] * 13}), 0),
+        (json.dumps({"type": "action", "line": "observe", "goal": "x" * 161}), 0),
         ('{"type":"done","text":false}', 0),
         ("{bad json", 0),
         ("missing", 0),

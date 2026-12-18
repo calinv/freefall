@@ -119,6 +119,12 @@ and verification events. The agent conversation stays on a private channel
 between Brain and its worker. Agent tool calls must pass the same safety
 gate before Brain sends `computer.commands`.
 
+Hermes may include a proposed `plan` of 1–12 user-visible tasks and a
+current `goal` on `visual.trace`. Each field is optional. Each task and
+the goal must contain 1–160 characters and omit raw tool data. Clients
+display these descriptions separately from the ordinary technical log.
+Neither field authorizes an action or confirms completion.
+
 For owner-authenticated Linux Drive sessions with screen capture, a client
 advertising `visual.verify` may receive `visual_verification: true` in
 `session.created`. It can then opt in for one request by including

@@ -601,7 +601,7 @@ impl App {
                     self.focus = true;
                 }
                 Event::DebugUnavailable => self.debug_unavailable = true,
-                Event::Trace(step) => self.timeline.record(step),
+                Event::Trace(step) => self.timeline.record(*step),
                 Event::Blocked(e) => {
                     self.blocked = true;
                     self.status(e, true)
@@ -1021,6 +1021,21 @@ impl App {
             );
         }
         ui.separator();
+        if let Some((request, plan)) = self.timeline.plan() {
+            ui.strong(format!("Plan propus · Cererea {request:02}"));
+            ScrollArea::vertical()
+                .id_salt(("plan", request))
+                .max_height((ui.available_height() * 0.4).clamp(36., 160.))
+                .show(ui, |ui| {
+                    for (i, item) in plan.iter().enumerate() {
+                        ui.add(Label::new(format!("{}. {item}", i + 1)).wrap());
+                    }
+                });
+            ui.separator();
+            ui.strong("Acțiuni");
+        } else if self.engine == Engine::HermesAgent && self.timeline.current().is_some_and(|s| s.goal.is_some()) {
+            caption(ui, "Hermes a indicat doar scopul fiecărei acțiuni.");
+        }
         if self.timeline.steps.is_empty() {
             caption(ui, "Aici vor apărea acțiunile propuse, executate și blocate.");
         }
@@ -1029,6 +1044,9 @@ impl App {
             .id_salt("history")
             .stick_to_bottom(self.timeline.selected.is_none())
             .show(ui, |ui| {
+                if self.question.as_ref().is_some_and(|q| q.kind == Kind::Action) {
+                    ui.disable();
+                }
                 let current = self.timeline.current().map(|s| s.cmd_id.clone());
                 for s in &self.timeline.steps {
                     if s.request != req {
@@ -1049,6 +1067,9 @@ impl App {
                     {
                         self.timeline.selected = Some(s.cmd_id.clone());
                         self.replay = Some(Instant::now());
+                    }
+                    if let Some(goal) = &s.goal {
+                        ui.add(Label::new(format!("Scop · {goal}")).wrap());
                     }
                 }
             });
@@ -1486,7 +1507,6 @@ impl eframe::App for App {
                 }
             }
         }
-        let asking = self.question.as_ref().is_some_and(|q| q.kind == Kind::Action);
         TopBottomPanel::top("top")
             .exact_height(66.)
             .frame(panel())
@@ -1514,7 +1534,7 @@ impl eframe::App for App {
             .resizable(false)
             .frame(panel())
             .show(ctx, |ui| {
-                ui.add_enabled_ui(!asking, |ui| self.history(ui));
+                self.history(ui);
             });
         CentralPanel::default()
             .frame(Frame::new().inner_margin(18).fill(BG))
@@ -1643,6 +1663,17 @@ fn hermes_fits_history_and_resets_with_session() {
     let mut app = App::initial(&ctx);
     assert!(app.engine == Engine::Freefall);
     app.engine = Engine::HermesAgent;
+    app.timeline.begin();
+    let event = serde_json::from_value(json!({
+        "type":"visual.trace","data":{
+            "cmd_id":"a","source":"model","verb":"click","seq":1,"ms":200,
+            "plan":vec!["ă".repeat(160);12], "goal":"Alege".repeat(32)
+        }
+    }))
+    .unwrap();
+    app.timeline.record(Step::from_event(event).unwrap());
+    assert_eq!(app.timeline.plan().unwrap().1.len(), 12);
+    assert!(app.timeline.current().unwrap().goal.is_some());
     let _ = ctx.run(
         RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(278., 434.))),
@@ -1660,7 +1691,8 @@ fn hermes_fits_history_and_resets_with_session() {
             });
         },
     );
-    app.clear();
+    app.stop();
+    assert!(app.timeline.plan().is_none() && app.timeline.steps.is_empty());
     assert!(app.engine == Engine::Freefall);
 }
 

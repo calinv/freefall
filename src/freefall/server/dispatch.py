@@ -569,12 +569,15 @@ class SessionExecutor(Brain):
             not self._releasing and os.environ.get("FREEFALL_DESKTOP_TRACE") == "1" and self.executor.s.visual_session
         )
 
+    def _trace_descriptions(self):
+        return {}
+
     async def _trace(self, cmd, timing, frame, *, cmd_id=None, reason=None):
         """Show only structured facts. Raw lines and gate messages can contain private text."""
         s = self.executor.s
         if not self._trace_enabled():
             return
-        fields = {}
+        fields = self._trace_descriptions()
         debug = os.environ.get("FREEFALL_DESKTOP_DEBUG_EVENTS") == "1"
         if debug:
             fields.update(

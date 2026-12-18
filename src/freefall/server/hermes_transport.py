@@ -5,15 +5,18 @@ import json
 import os
 import secrets
 import tempfile
-from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from pathlib import Path
+from typing import Protocol
 
 from ..types import Frame
 
 _RUNTIME = Path(__file__).with_name("hermes_runtime.py").resolve()
 _REPLY_TIMEOUT = 180
-Action = Callable[[str], Awaitable[dict]]
+
+
+class Action(Protocol):
+    async def __call__(self, line: str, *, plan: list[str] | None = None, goal: str | None = None) -> dict: ...
 
 
 class ToolBlocked(Exception):
@@ -31,7 +34,11 @@ def _unique(pairs):
     return fields
 
 
-async def _reply(process: asyncio.subprocess.Process, request: dict, run_id: str) -> tuple[str, str]:
+def _caption(value):
+    return isinstance(value, str) and value.strip() and len(value) <= 160 and value.isprintable()
+
+
+async def _reply(process: asyncio.subprocess.Process, request: dict, run_id: str) -> tuple[str, str, dict]:
     assert process.stdin and process.stdout
     try:
         async with asyncio.timeout(_REPLY_TIMEOUT):
@@ -42,15 +49,22 @@ async def _reply(process: asyncio.subprocess.Process, request: dict, run_id: str
             if isinstance(msg, dict) and msg.pop("run_id", None) == run_id:
                 if msg == {"type": "blocked"}:
                     raise ToolBlocked
-                if msg.keys() == {"type", "line"} and msg["type"] == "action":
-                    line = msg["line"]
+                if msg.get("type") == "action" and msg.keys() <= {"type", "line", "plan", "goal"}:
+                    line = msg.get("line")
                     if isinstance(line, str) and line.strip() and len(line) <= 4096 and line.isprintable():
-                        return "action", line
+                        plan = msg.get("plan")
+                        if "plan" in msg and not (
+                            isinstance(plan, list) and 1 <= len(plan) <= 12 and all(map(_caption, plan))
+                        ):
+                            raise ValueError
+                        if "goal" in msg and not _caption(msg["goal"]):
+                            raise ValueError
+                        return "action", line, {k: msg[k] for k in ("plan", "goal") if k in msg}
                 if msg.keys() == {"type", "text"} and msg["type"] == "done":
                     text = msg["text"]
                     if isinstance(text, str) and text.strip() and len(text) <= 16000:
                         text.encode("utf-8")  # Reject unpaired surrogates.
-                        return "done", text.strip()
+                        return "done", text.strip(), {}
     except TimeoutError:
         raise
     except (ValueError, EOFError, asyncio.LimitOverrunError, OSError, RecursionError):
@@ -116,13 +130,13 @@ class HermesTransport:
         # separately accounts for the stricter desktop input budget.
         remaining = (request["limit"] + 1) * 3
         while True:
-            kind, value = await _reply(process, request, run_id)
+            kind, value, display = await _reply(process, request, run_id)
             if kind == "done":
                 return value
             if remaining == 0:
                 raise RuntimeError("Hermes action limit exceeded")
             remaining -= 1
-            request = await action(value)
+            request = await action(value, **display)
 
     async def run(self, *, task: str, model: str, limit: int, frame: Frame, action: Action) -> str:
         if model not in ("qwen3-vl:8b-instruct", "qwen3-vl:30b-a3b-instruct"):

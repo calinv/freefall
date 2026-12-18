@@ -25,6 +25,12 @@ După un clic, Brain urmărește timp de încă o acțiune amprenta vizuală a z
 
 [Adaptorul de sesiune](../../src/freefall/server/agent_session.py) gestionează comenzile vizuale în ținta autorizată. Selecția ferestrei, lansarea și schimbarea aplicațiilor prin comenzile desktop rămân operații locale separate. Agentul nu poate lărgi singur zona autorizată.
 
+### Planul afișat în Istoric
+
+Hermes solicită lista de pași în primul apel al instrumentului, în aceeași conversație cu imaginea și comanda. Brain păstrează prima listă validă și transmite prin `visual.trace` planul propus și scopul declarat pentru fiecare acțiune, inclusiv încercările blocate. Lista este opțională. Clientul nu deduce ce pași au fost îndepliniți din numărul de clicuri. O acțiune poate îndeplini mai multe obiective, iar unul dintre obiective poate necesita mai multe acțiuni.
+
+După trei repetări blocate ale ultimei acțiuni executate, Brain oprește cererea ca neverificată. O nouă acțiune confirmată de client resetează contorul. O simplă inspecție a capturii îl păstrează.
+
 La **Stop**, Brain închide procesul și șterge directorul temporar. O întrerupere sau o eroare de comunicare poate necesita pornirea unui proces nou. Brain nu retrimite automat cererea întreruptă.
 
 ## Evaluare

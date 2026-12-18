@@ -123,6 +123,36 @@ def test_trace_needs_both_opt_in_and_visual_session(monkeypatch, env, options, o
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("debug", [False, True])
+def test_hermes_keeps_initial_plan_and_reports_goal_per_attempt(monkeypatch, debug):
+    async def execute(self, *, action, **kwargs):
+        await action("observe", plan=["Selectează", "Verifică"], goal="Verifică fereastra")
+        await action("click 500 500", goal="Selectează")
+        await action("click 500 500", plan=["Alt plan"], goal="Verifică")
+        return "Done"
+
+    monkeypatch.setenv("FREEFALL_HERMES", "agent")
+    monkeypatch.setenv("FREEFALL_DESKTOP_DEBUG_EVENTS", str(int(debug)))
+    monkeypatch.setattr(HermesTransport, "run", execute)
+
+    async def run():
+        async with client(**VISUAL, confirmations=False) as (ws, session):
+            session.cfg.provider = "ollama:qwen3-vl:8b-instruct"
+            session.cfg.decider = "local"
+            await send(ws, "input.text.append", text="Use the control", visual_action_limit=2)
+            proposal = await until(ws, "visual.trace", phase="proposed")
+            assert proposal["plan"] == ["Selectează", "Verifică"] and proposal["goal"] == "Selectează"
+            (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+            assert "goal" not in cmd and "plan" not in cmd
+            await ack(ws, cmd)
+            await frame(ws, 18, 1.5, "red", captured=1.5)
+            blocked = await until(ws, "visual.trace", phase="blocked", reason="duplicate")
+            assert blocked["plan"] == proposal["plan"] and blocked["goal"] == "Verifică"
+            await until(ws, "task.updated", state="stopped")
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     "line,details",
     [

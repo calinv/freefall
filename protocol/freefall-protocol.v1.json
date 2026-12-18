@@ -558,6 +558,12 @@
         "verb": {"type": "string"},
         "source": {"enum": ["model", "keyboard", "instant"]},
         "ms": {"type": "integer", "minimum": 0},
+        "plan": {
+          "description": "Hermes proposed tasks for display only. They neither authorize actions nor indicate completion.",
+          "type": "array", "minItems": 1, "maxItems": 12,
+          "items": {"type": "string", "minLength": 1, "maxLength": 160}
+        },
+        "goal": {"type": "string", "minLength": 1, "maxLength": 160, "description": "Current Hermes objective for display only."},
         "x": {"type": "number"},
         "y": {"type": "number"},
         "width": {"type": "integer"},
@@ -577,7 +583,7 @@
         "reason": {"enum": ["tail", "navigation", "unsupported", "duplicate", "limit", "premature", "stopped", "denied", "stale", "withdrawn"]}
       },
       "examples": [
-        {"phase": "proposed", "seq": 8, "cmd_id": "c_000000000001", "verb": "click", "source": "model", "ms": 165, "x": 17, "y": 53},
+        {"phase": "proposed", "seq": 8, "cmd_id": "c_000000000001", "verb": "click", "source": "model", "ms": 165, "x": 17, "y": 53, "plan": ["Open the calendar", "Find the next meeting"], "goal": "Open the calendar"},
         {"phase": "blocked", "seq": 8, "cmd_id": "skip_123", "verb": "type", "source": "model", "ms": 192, "chars": 12, "reason": "tail"}
       ]
     },

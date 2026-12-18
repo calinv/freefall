@@ -716,6 +716,8 @@ public struct VisualTrace: Codable, Equatable, Sendable {
     public var verb: String
     public var source: String
     public var ms: Int
+    public var plan: [String]?
+    public var goal: String?
     public var x: Double?
     public var y: Double?
     public var width: Int?

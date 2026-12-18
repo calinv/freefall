@@ -4,9 +4,10 @@ from io import BytesIO
 
 from PIL import Image, ImageChops
 
-from ..brain.loop import RunResult
+from ..brain.loop import REFUSED_TURNS_LIMIT, RunResult
 from ..clock import ActionTiming
 from ..commands import GRID, Command, grid_to_frame, parse_line
+from ..redact import redact
 from ..tasks.execution import Execution
 from .conditional import ConditionalInput
 from .dispatch import SessionExecutor
@@ -17,6 +18,10 @@ class _Stopped(Exception):
     """Abort the conversation without replaying a possibly posted action."""
 
 
+class _RepeatedAction(Exception):
+    """Abort the active exchange while the worker is waiting for a tool reply."""
+
+
 class AgentSessionBrain(SessionExecutor):
     def __init__(self, *args, agent, **kwargs):
         super().__init__(*args, **kwargs)
@@ -24,6 +29,9 @@ class AgentSessionBrain(SessionExecutor):
         self.executor.focus_current = self._focus_current
         self._after_input = None
         self._previous_click = None
+        self._duplicate_blocks = 0
+        self._display_plan = None
+        self._display_goal = None
         self._blocked = False
         self._turns = 0
 
@@ -101,11 +109,25 @@ class AgentSessionBrain(SessionExecutor):
         self._frame = self.ring.newest()
         return self._result("blocked", message)
 
-    async def _action(self, line):
+    def _trace_descriptions(self):
+        fields = {}
+        if self._display_plan:
+            fields["plan"] = self._display_plan
+        if self._display_goal:
+            fields["goal"] = self._display_goal
+        return fields
+
+    async def _action(self, line, *, plan=None, goal=None):
         self._turns += 1
         frame = self._frame
         self._check(frame)
         self._check(self.ring.newest())
+        # A first call can be read-only. Keep its proposed steps until the
+        # first visible action. The executor never runs this list.
+        if self._trace_enabled():
+            if plan and not self._display_plan:
+                self._display_plan = [redact(item)[:160] for item in plan]
+            self._display_goal = redact(goal)[:160] if goal else None
         if line == "observe":
             self._frame = self.ring.newest()
             return self._result("ok", "Latest available screenshot.")
@@ -144,6 +166,10 @@ class AgentSessionBrain(SessionExecutor):
             raise _Stopped
         if timing.extra.get("skipped") or timing.extra.get("repeat_skipped"):
             if self._visual_skip == "duplicate action blocked":
+                # Dispatch already matched the last acknowledged input and traced the block.
+                self._duplicate_blocks += 1
+                if self._duplicate_blocks >= REFUSED_TURNS_LIMIT:
+                    raise _RepeatedAction
                 return self._block(
                     "The preceding input already ran once. This duplicate was NOT sent. "
                     "Do not repeat it or try nearby points. Check the current state and "
@@ -162,6 +188,7 @@ class AgentSessionBrain(SessionExecutor):
         if cmd.verb == "click":
             self._previous_click = ConditionalInput.planned(frame, cmd)
             self._previous_click.observe(self._frame)
+        self._duplicate_blocks = 0
         self._blocked = False
         if cmd.verb == "type":
             self._typing_pending = False
@@ -204,6 +231,8 @@ class AgentSessionBrain(SessionExecutor):
             self._check(self.ring.newest())
         except _Stopped:
             return RunResult("stopped", error="Acțiunea a fost întreruptă sau nu a putut fi confirmată.")
+        except _RepeatedAction:
+            return RunResult("unverified", error="Hermes a cerut repetat aceeași acțiune. Am blocat repetările.")
         except ToolBlocked:
             return RunResult("unverified", error="Ultima acțiune cerută de Hermes a fost blocată.")
         except FileNotFoundError:

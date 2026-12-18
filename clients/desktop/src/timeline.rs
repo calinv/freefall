@@ -3,7 +3,13 @@ use freefall_client_core::{
     protocol::{Envelope, WireCommand},
 };
 use serde::Deserialize;
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
+
+fn description(value: &serde_json::Value) -> Option<String> {
+    let text = value.as_str()?;
+    (!text.trim().is_empty() && text.chars().count() <= 160 && !text.chars().any(char::is_control))
+        .then(|| text.trim().to_owned())
+}
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Step {
@@ -20,6 +26,10 @@ pub struct Step {
     chars: Option<usize>,
     pub reason: Option<String>,
     #[serde(skip)]
+    pub goal: Option<String>,
+    #[serde(skip)]
+    plan: Option<Arc<[String]>>,
+    #[serde(skip)]
     pub text: Option<String>,
     #[serde(skip)]
     pub ok: Option<bool>,
@@ -32,7 +42,15 @@ impl Step {
         if event.kind != "visual.trace" {
             return None;
         }
-        let step: Self = serde_json::from_value(event.data).ok()?;
+        // Invalid optional descriptions must never suppress an action or its refusal.
+        let goal = description(&event.data["goal"]);
+        let plan = event.data["plan"]
+            .as_array()
+            .filter(|items| (1..=12).contains(&items.len()))
+            .and_then(|items| items.iter().map(description).collect::<Option<Vec<_>>>());
+        let mut step: Self = serde_json::from_value(event.data).ok()?;
+        step.goal = goal;
+        step.plan = plan.map(Into::into);
         step.seq?;
         (step.verb != "snapshot").then_some(step)
     }
@@ -173,7 +191,25 @@ impl Timeline {
     }
     pub fn record(&mut self, mut step: Step) {
         step.request = self.request;
-        if let Some(old) = self.steps.iter_mut().find(|s| s.cmd_id == step.cmd_id) {
+        // Share the initial proposal across the request, including snapshots.
+        // This keeps it available even after its first action leaves history.
+        if let Some(last) = self.steps.back().filter(|s| s.request == self.request) {
+            if last.plan.is_some() {
+                step.plan.clone_from(&last.plan);
+            } else if step.plan.is_some() {
+                for prior in self.steps.iter_mut().rev().take_while(|s| s.request == self.request) {
+                    prior.plan.clone_from(&step.plan);
+                }
+            }
+        }
+        if let Some(old) = self
+            .steps
+            .iter_mut()
+            .find(|s| s.cmd_id == step.cmd_id && s.request == self.request)
+        {
+            if step.goal.is_some() {
+                old.goal = step.goal;
+            }
             old.reason = step.reason;
         } else {
             self.steps.push_back(step);
@@ -191,6 +227,10 @@ impl Timeline {
         } else {
             self.steps.back().filter(|s| s.request == self.request)
         }
+    }
+    pub fn plan(&self) -> Option<(usize, &[String])> {
+        let step = self.current()?;
+        Some((step.request, step.plan.as_deref()?))
     }
     pub fn image(&self) -> Option<&(u32, Vec<u8>)> {
         if let Some(step) = self.current() {
@@ -248,6 +288,61 @@ mod tests {
         t.record(denied);
         assert_eq!(t.steps.len(), 1);
         assert_eq!(t.current().unwrap().status(), "Refuzată");
+    }
+
+    #[test]
+    fn plan_follows_request_and_goal_survives_refusal() {
+        let mut t = Timeline::default();
+        t.begin();
+        let event = serde_json::from_value(serde_json::json!({
+            "type":"visual.trace","data":{
+                "cmd_id":"a","source":"model","verb":"click","seq":1,"ms":200,
+                "plan":["Caută", "Alege"], "goal":"Deschide lista"
+            }
+        }))
+        .unwrap();
+        t.record(Step::from_event(event).unwrap());
+        let mut blocked = step("a", 1);
+        blocked.reason = Some("denied".into());
+        t.record(blocked);
+        assert_eq!(t.current().unwrap().goal.as_deref(), Some("Deschide lista"));
+        assert_eq!(t.current().unwrap().status(), "Refuzată");
+        let mut click = step("b", 1);
+        click.ok = Some(true);
+        t.record(click);
+        t.frame(2, vec![]);
+        t.finish(2);
+        assert_eq!(t.current().unwrap().verb, "snapshot");
+        assert!(t.current().unwrap().goal.is_none());
+        assert_eq!(t.plan().unwrap().1, ["Caută", "Alege"]);
+        t.begin();
+        assert!(t.plan().is_none());
+        t.record(step("c", 2));
+        assert!(t.plan().is_none());
+        t.navigate(-1);
+        assert_eq!(t.plan().unwrap().0, 1);
+        t.selected = None;
+        assert!(t.plan().is_none());
+    }
+
+    #[test]
+    fn malformed_descriptions_do_not_hide_actions() {
+        for plan in [
+            serde_json::json!(42),
+            serde_json::json!([]),
+            serde_json::json!(vec!["x"; 13]),
+            serde_json::json!(["x\ny"]),
+        ] {
+            let event = serde_json::from_value(serde_json::json!({
+                "type":"visual.trace","data":{
+                    "cmd_id":"a","source":"model","verb":"click","seq":1,"ms":200,
+                    "plan":plan,"goal":"ă".repeat(161)
+                }
+            }))
+            .unwrap();
+            let step = Step::from_event(event).unwrap();
+            assert!(step.goal.is_none() && step.plan.is_none());
+        }
     }
 
     fn clicked() -> Timeline {

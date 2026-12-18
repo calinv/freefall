@@ -104,7 +104,7 @@ fn visual_event(raw: &str, journal: &Journal) -> Option<Event> {
     if event.kind == "visual.trace" && event.data["phase"] == "observed" {
         return None;
     }
-    Step::from_event(event).map(Event::Trace)
+    Step::from_event(event).map(Box::new).map(Event::Trace)
 }
 
 pub enum Event {
@@ -115,7 +115,7 @@ pub enum Event {
     Switched(Value),
     Frame(u32, Vec<u8>),
     Snapshot(u32),
-    Trace(Step),
+    Trace(Box<Step>),
     Detail(String, String),
     Result(String, bool),
     Blocked(String),
@@ -851,8 +851,10 @@ fn session_engines_restrict_hermes_to_local_models() {
 
 #[test]
 fn agent_preserves_debug_actions_without_planner_events() {
-    let trace = r#"{"type":"visual.trace","data":{"cmd_id":"a","source":"model","verb":"click","seq":1,"x":100,"y":44,"ms":200}}"#;
-    assert!(matches!(visual_event(trace, &Journal::default()), Some(Event::Trace(step)) if step.verb == "click"));
+    let trace = r#"{"type":"visual.trace","data":{"cmd_id":"a","source":"model","verb":"click","seq":1,"x":100,"y":44,"ms":200,"goal":"Alege fila"}}"#;
+    assert!(
+        matches!(visual_event(trace, &Journal::default()), Some(Event::Trace(step)) if step.verb == "click" && step.goal.as_deref() == Some("Alege fila"))
+    );
     let observed = r#"{"type":"visual.trace","data":{"phase":"observed","cmd_id":"a","source":"model","verb":"click","seq":1,"after_seq":2,"ms":200}}"#;
     assert!(visual_event(observed, &Journal::default()).is_none());
     let plan = r#"{"type":"visual.plan","data":{"steps":["A"],"completed":0}}"#;

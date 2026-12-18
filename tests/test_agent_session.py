@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from brain_host import as_brain_host
+from freefall.brain.loop import REFUSED_TURNS_LIMIT
 from freefall.server.hermes_transport import HermesTransport
 from test_interactive_agent import VISUAL, browser_step
 from test_server import ack, client, send, until
@@ -137,6 +138,58 @@ def test_blocked_duplicate_click_returns_latest_frame_and_stops(agent):
             ]
             assert results[0]["image"] != results[1]["image"] == session.ring.newest().b64()
             assert "already" in results[1]["message"].lower()
+
+    asyncio.run(run())
+
+
+def test_duplicate_blocks_stop_the_task_after_the_final_trace(agent, monkeypatch):
+    monkeypatch.setenv("FREEFALL_DESKTOP_TRACE", "1")
+    attempts = []
+
+    async def execute(*, action, **kwargs):
+        await action(CLICK)
+        for i in range(8):
+            await action("observe")
+            attempts.append(i)
+            await action(CLICK)
+        return "Complete"
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, session):
+            await send(ws, "input.text.append", text="Click the button", visual_action_limit=2)
+            await browser_step(ws, WIRE_CLICK, 0)
+            first_id = session.sent_cmd_id
+            for _ in range(REFUSED_TURNS_LIMIT):
+                await until(ws, "visual.trace", phase="blocked", reason="duplicate")
+            error = await until(ws, "error", code="unverified")
+            assert "aceeași acțiune" in error["message"]
+            await until(ws, "task.updated", state="stopped")
+            assert session.sent_cmd_id == first_id
+            assert len(attempts) == REFUSED_TURNS_LIMIT
+
+    asyncio.run(run())
+
+
+def test_acknowledged_input_resets_duplicate_blocks(agent):
+    async def execute(*, action, **kwargs):
+        for line in (CLICK, "click 250 500"):
+            await action(line)
+            for _ in range(REFUSED_TURNS_LIMIT - 1):
+                await action(line)
+        await action("press tab")
+        return "Complete"
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, _):
+            await send(ws, "input.text.append", text="Click both buttons and press tab", visual_action_limit=3)
+            await browser_step(ws, WIRE_CLICK, 0)
+            await browser_step(ws, "click 32 48 left", 1)
+            await browser_step(ws, "press tab", 2)
+            await until(ws, "task.updated", state="done")
 
     asyncio.run(run())
 

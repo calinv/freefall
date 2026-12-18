@@ -382,6 +382,8 @@ mod tests {
             let id = "c_000000000001";
             let cmd: WireCommand = serde_json::from_value(json!({"cmd_id":id,"line":"PRIVATE","seq":17})).unwrap();
             let mut trace = json!({"phase":"proposed","seq":17,"cmd_id":id,"verb":"click","source":"model","x":400,"y":225,"ms":200,"turn":1,"keys":"PRIVATE"});
+            trace["plan"] = json!(["PRIVATE"]);
+            trace["goal"] = json!("PRIVATE");
             log.message(&message("visual.trace", trace.clone()));
             let map = Mapping {
                 region: REGION,

@@ -39,6 +39,8 @@ Pentru proba cu două butoane, repetă aceeași cerere în aceeași sesiune, inc
 
 **Auto** este modul implicit. În **Istoric**, bifează **Jurnal comenzi** înainte de autorizare pentru a putea analiza ulterior o cerere în oricare dintre cele trei moduri. **Debug** îți permite să vezi pe loc capturile și traiectoria cursorului. Trecerea la Auto sau oprirea sesiunii șterge istoricul vizual din memorie.
 
+Cu **Hermes Agent**, urmărește **Plan propus** în Istoric la prima acțiune. Compară fiecare **Scop** cu acțiunea executată sau blocată și cu ținta din imagine. Dacă modelul omite lista, vezi doar scopurile pe care le-a indicat. Poți selecta o acțiune dintr-o cerere anterioară pentru a revedea planul ei. Lista și scopurile sunt păstrate numai în memoria clientului, indiferent de opțiunea de jurnalizare. Ele pot conține detalii private.
+
 Pentru ultima cerere vizuală rulează `python3 scripts/inspect-desktop-log.py` din rădăcina proiectului. Pentru o cerere anterioară adaugă `--task-id N`. Verifică dacă punctul propus în imagine corespunde țintei de pe desktop, dacă poziția măsurată a cursorului a ajuns acolo și dacă acțiunea a primit confirmare. Un pas blocat înainte de execuție nu are rezultat de la client. Compară cadrul folosit de agent cu ultimul trimis și cu cel acceptat după acțiune.
 
 Fișierele rămân pe disc după Stop, de obicei în `~/.local/state/freefall/`. `commands.jsonl` poate conține textul comenzilor. `debug.jsonl` păstrează metadatele acțiunilor, fără imagini, audio, text tastat sau nume de taste. Dacă problema ține de conținutul imaginii, verifică previzualizarea înainte de Stop. Evită datele private în timpul probelor.
