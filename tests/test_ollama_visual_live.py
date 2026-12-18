@@ -54,13 +54,17 @@ def test_tab_order(monkeypatch, mode, order):
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
 
     async def run():
-        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
+        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan", "visual.verify"]) as (
+            ws,
+            session,
+        ):
             session.cfg.provider = model.name
             session.cfg.decider = "local"
             session.cfg.stt_language = "ro"
             seq = 18
             seen = []
             progress = []
+            verified = False
 
             async def show():
                 nonlocal seq
@@ -80,6 +84,7 @@ def test_tab_order(monkeypatch, mode, order):
                 text=f"Selectează pe rând taburile {order[0]}, {order[1]} și {order[2]}.",
                 visual_action_limit=3,
                 visual_browser=True,
+                visual_verify=mode == "hermes",
             )
             task = asyncio.create_task(refresh())
             try:
@@ -88,6 +93,12 @@ def test_tab_order(monkeypatch, mode, order):
                         obj = json.loads(await ws.recv())
                         kind, data = obj["type"], obj["data"]
                         assert kind not in ("error", "confirm.request"), data
+                        if kind == "visual.verify":
+                            assert mode == "hermes" and not verified and tuple(seen) == order
+                            assert progress == [0, 1, 2]
+                            await show()
+                            await send(ws, "visual.verified", **data, matched=True, frame_seq=seq)
+                            verified = True
                         if kind == "visual.plan" and data["steps"]:
                             assert len(data["steps"]) == 3 and data["completed"] == len(seen)
                             progress.append(data["completed"])
@@ -105,6 +116,7 @@ def test_tab_order(monkeypatch, mode, order):
                                 await show()
                         if kind == "task.updated" and data["state"] in ("stopped", "done"):
                             assert data["state"] == "done" and tuple(seen) == order
+                            assert verified == (mode == "hermes")
                             assert progress == ([0, 1, 2, 3] if mode == "hermes" else [])
                             return
             finally:

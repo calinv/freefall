@@ -5,7 +5,7 @@
 //! capture unless the user picks Private mode, confirmations denied by a
 //! client without UI, Esc twice stops everything.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -158,6 +158,13 @@ impl ActionBudget {
     }
 }
 
+type Verifier<T> = Box<dyn FnOnce(&mut Client<T>) -> bool>;
+
+enum Verification<T: Transport> {
+    Pending(Verifier<T>),
+    Active(Verifier<T>),
+}
+
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
@@ -183,6 +190,9 @@ pub struct Client<T: Transport> {
     /// OS call because even a failed reply can mean the app already acted.
     pub(crate) visual_action: Option<ActionBudget>,
     next_visual_browser: bool,
+    verification_supported: bool,
+    verification: Option<Verification<T>>,
+    verification_ids: HashSet<String>,
     pub(crate) interactive_action: Option<ActionBudget>,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
@@ -228,6 +238,9 @@ impl<T: Transport> Client<T> {
             stopped: false,
             visual_action: None,
             next_visual_browser: false,
+            verification_supported: false,
+            verification: None,
+            verification_ids: HashSet::new(),
             interactive_action: None,
             monitor: None,
             visual_confirm: None,
@@ -264,6 +277,8 @@ impl<T: Transport> Client<T> {
 
     /// Send `session.create` and wait for `session.created`.
     pub fn start(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
+        self.verification_supported = false;
+        self.verification = None;
         let mut modes = vec![Mode::DryRun];
         if self.cfg.mode != Mode::DryRun {
             modes.push(self.cfg.mode);
@@ -278,6 +293,7 @@ impl<T: Transport> Client<T> {
         }
         if self.visual_message.is_some() {
             capabilities.push(ev::VISUAL_PLAN.to_string());
+            capabilities.push(ev::VISUAL_VERIFY.to_string());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -344,6 +360,8 @@ impl<T: Transport> Client<T> {
                 return Err(NOT_OURS.into());
             }
             self.handle(&BrainEvent::SessionCreated(c.clone()))?;
+            self.verification_supported =
+                self.visual_message.is_some() && c.visual_actions == Some(true) && c.visual_verification == Some(true);
             return Ok(c);
         }
         Err(format!("{NOT_OURS} (no session.created from the brain)"))
@@ -379,6 +397,51 @@ impl<T: Transport> Client<T> {
         Err("No window selection from the brain".into())
     }
 
+    /// Opt in for one desktop request. The callback must send a fresh frame
+    /// via capture_once before its local comparison can count as a match.
+    pub fn arm_visual_verification(&mut self, verify: impl FnOnce(&mut Self) -> bool + 'static) -> Result<(), String> {
+        if !self.verification_supported
+            || self.stopped
+            || self.cfg.mode != Mode::Drive
+            || !self.cfg.drive_consent
+            || self.binding().is_some()
+            || self.verification.is_some()
+            || self.visual_action.as_ref().is_none_or(|b| b.remaining != 0)
+        {
+            return Err("Visual verification is unavailable for this request".into());
+        }
+        self.verification = Some(Verification::Pending(Box::new(verify)));
+        Ok(())
+    }
+
+    fn verify_visual(&mut self, request: &VisualVerify) -> Result<(), String> {
+        if !self.verification_ids.insert(request.request_id.clone())
+            || !matches!(self.verification, Some(Verification::Active(_)))
+        {
+            return Ok(());
+        }
+        self.poll_user()?;
+        let Some(Verification::Active(verify)) = self.verification.take() else {
+            return Ok(());
+        };
+        let deadline = self.visual_action.as_ref().and_then(|b| b.deadline);
+        self.close_request();
+        let before = self.seq;
+        let matched =
+            !self.stopped && self.queue.is_empty() && deadline.is_none_or(|end| Instant::now() < end) && verify(self);
+        // seq advances before transport writes. Require sent metadata too.
+        let fresh = self.seq > before && self.frames.back().is_some_and(|(seq, _)| *seq == self.seq);
+        let frame_seq = if fresh { self.seq } else { 0 };
+        self.send(
+            ev::VISUAL_VERIFIED,
+            &VisualVerified {
+                request_id: request.request_id.clone(),
+                matched: fresh && matched,
+                frame_seq,
+            },
+        )
+    }
+
     /// Hint for the next text submission only. Never enables visual actions.
     pub fn mark_next_visual_browser(&mut self) {
         self.next_visual_browser = self.visual_action.is_some();
@@ -395,6 +458,14 @@ impl<T: Transport> Client<T> {
             if browser {
                 data["visual_browser"] = true.into();
             }
+        }
+        if let Some(Verification::Pending(verify)) = self.verification.take()
+            && self.visual_action.is_some()
+        {
+            data["visual_verify"] = true.into();
+            self.send(ev::INPUT_TEXT_APPEND, &data)?;
+            self.verification = Some(Verification::Active(verify));
+            return Ok(());
         }
         self.send(ev::INPUT_TEXT_APPEND, &data)
     }
@@ -515,7 +586,7 @@ impl<T: Transport> Client<T> {
             Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
             Some(Incoming::Text(t)) => t,
         };
-        let event = BrainEvent::parse(&text)?;
+        let event = BrainEvent::parse(&text).inspect_err(|_| self.close_request())?;
         if let Some(show) = &mut self.visual_message {
             show(&text);
         }
@@ -525,7 +596,12 @@ impl<T: Transport> Client<T> {
 
     fn handle(&mut self, event: &BrainEvent) -> Result<(), String> {
         match event {
-            BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
+            BrainEvent::SessionCreated(c) => {
+                self.verification_supported = false;
+                self.verification = None;
+                self.session = Some(c.session.clone());
+            }
+            BrainEvent::VisualVerify(request) => self.verify_visual(request)?,
             BrainEvent::Label(l) => {
                 if matches!(l.label.as_str(), "Paused" | "Listening") {
                     // The task ended. As on macOS, what is left never runs and
@@ -551,12 +627,14 @@ impl<T: Transport> Client<T> {
                         && self.queue.is_empty()
                         && budget.as_ref().is_some_and(|b| b.remaining > 0)
                         && self.visual_confirm.as_mut().is_some_and(|ask| ask(r));
-                    self.poll_user()?;
+                    let decision = self.poll_user();
                     self.visual_action = budget;
-                    if !answer || self.stopped {
+                    let approved = answer && matches!(decision, Ok(Decision::Ignore)) && !self.stopped;
+                    if !approved {
                         self.close_request();
                     }
-                    answer && !self.stopped
+                    decision?;
+                    approved
                 } else {
                     let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
                     self.log.push(format!("confirm {:?}: {}", approved, r.summary));
@@ -730,6 +808,7 @@ impl<T: Transport> Client<T> {
             // input so the approval click itself doesn't trigger takeover.
             // Still process the emergency shortcut before any physical input.
             let pending = std::mem::take(&mut self.queue);
+            let verification = self.verification.take();
             let accepted = ask(c, &events);
             let decision = self.poll_user();
             self.queue = pending;
@@ -739,6 +818,7 @@ impl<T: Transport> Client<T> {
             if !accepted {
                 return Err("visual action declined by the user".into());
             }
+            self.verification = verification;
         }
         if self
             .visual_action
@@ -872,6 +952,7 @@ impl<T: Transport> Client<T> {
 
     /// Even an unchanged UI must get a new table ID after an action or request.
     pub(crate) fn close_request(&mut self) {
+        self.verification = None;
         if let Some(budget) = &mut self.visual_action {
             budget.remaining = 0;
             budget.after_seq = self.seq;
@@ -983,7 +1064,10 @@ impl<T: Transport> Client<T> {
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let visual_busy = self.visual_action.as_ref().is_some_and(|budget| budget.remaining > 0);
+        let visual_busy = self
+            .visual_action
+            .as_ref()
+            .is_some_and(|budget| budget.remaining > 0 || matches!(self.verification, Some(Verification::Active(_))));
         let busy = interrupts && (visual_busy || !self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
@@ -1182,6 +1266,85 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn visual_verification_is_one_shot_requires_a_new_frame_and_obeys_cancellation() {
+        let (transport, mut brain) = crate::transport::mem_pair();
+        let (backends, handles) = crate::fakes::backends(None);
+        let mut cfg = ClientConfig::new("freefall-linux/0.3");
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        let mut c = Client::new(cfg, transport, backends);
+        c.visual_action = Some(ActionBudget::new(1));
+        assert!(c.arm_visual_verification(|_| true).is_err());
+        c.verification_supported = true;
+        let challenge = |id: u32| {
+            BrainEvent::VisualVerify(VisualVerify {
+                request_id: format!("{id:032x}"),
+            })
+        };
+        let reply = |brain: &mut crate::transport::MemTransport| loop {
+            let message = brain.recv(Duration::ZERO).unwrap()?;
+            if let Incoming::Text(text) = message {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                if v["type"] == ev::VISUAL_VERIFIED {
+                    return Some(v["data"].clone());
+                }
+            }
+        };
+        c.arm_visual_verification(|c| {
+            assert_eq!(c.visual_action.as_ref().unwrap().remaining, 0);
+            c.capture_once().unwrap()
+        })
+        .unwrap();
+        c.handle(&challenge(1)).unwrap(); // unsolicited before submission
+        c.send_text("check").unwrap();
+        c.visual_action.as_mut().unwrap().arm();
+        c.handle(&challenge(1)).unwrap();
+        assert_eq!(c.seq, 0);
+        c.handle(&challenge(2)).unwrap();
+        assert_eq!(
+            reply(&mut brain),
+            Some(json!({"request_id":format!("{:032x}",2),"matched":true,"frame_seq":1}))
+        );
+        c.handle(&challenge(2)).unwrap();
+        assert_eq!(reply(&mut brain), None);
+        c.arm_visual_verification(|_| true).unwrap();
+        c.send_text("check again").unwrap();
+        c.handle(&challenge(2)).unwrap();
+        c.handle(&challenge(3)).unwrap();
+        assert_eq!(
+            reply(&mut brain),
+            Some(json!({"request_id":format!("{:032x}",3),"matched":false,"frame_seq":0}))
+        );
+        c.arm_visual_verification(|_| panic!("cancelled")).unwrap();
+        c.send_text("cancel").unwrap();
+        c.close_request();
+        c.handle(&challenge(4)).unwrap();
+        assert_eq!(reply(&mut brain), None);
+        c.arm_visual_verification(|_| panic!("expired")).unwrap();
+        c.send_text("expired").unwrap();
+        c.visual_action.as_mut().unwrap().deadline = Some(Instant::now());
+        c.handle(&challenge(5)).unwrap();
+        assert_eq!(reply(&mut brain).unwrap()["frame_seq"], 0);
+
+        c.visual_action.as_mut().unwrap().deadline = None;
+        c.arm_visual_verification(|_| panic!("malformed challenge")).unwrap();
+        c.send_text("invalid").unwrap();
+        brain
+            .send_text(encode(
+                ev::VISUAL_VERIFY,
+                Some("sess"),
+                0.,
+                1,
+                &json!({"request_id":"bad"}),
+            ))
+            .unwrap();
+        assert!(c.pump(Duration::ZERO).is_err());
+        assert!(c.verification.is_none());
+        assert_eq!(reply(&mut brain), None);
+        assert!(handles.ax_reads.borrow().is_empty());
     }
 
     #[test]

@@ -29,7 +29,7 @@ from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
-from ..capture.ring import FrameRing
+from ..capture.ring import FrameRing, shows_after
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
@@ -48,6 +48,7 @@ from .interactive import ElementRequest, visual_shortcut
 from . import routines
 
 HEADER = struct.Struct(">BdI")
+VISUAL_VERIFY_TIMEOUT = 15.0
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
@@ -510,6 +511,7 @@ class Session:
                 else {}
             ),
             **({"visual_actions": True} if self.visual_session else {}),
+            **({"visual_verification": True} if self.can_verify_visual else {}),
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
@@ -799,6 +801,25 @@ class Session:
                 early, self.early = self.early, None
                 self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
                 self.audio.clear()
+            case "visual.verified":
+                request_id = d.get("request_id")
+                seq = d.get("frame_seq")
+                if (
+                    not self.can_verify_visual
+                    or d.keys() != {"request_id", "matched", "frame_seq"}
+                    or not isinstance(request_id, str)
+                    or len(request_id) != 32
+                    or any(c not in "0123456789abcdef" for c in request_id)
+                    or type(d["matched"]) is not bool
+                    or type(seq) is not int
+                    or not 0 <= seq <= 0xFFFFFFFF
+                ):
+                    raise ValueError("invalid verification reply")
+                # A reply cannot satisfy a command or confirmation. Late replies
+                # from an interrupted request have no pending challenge.
+                frame = self.ring.newest()
+                matched = d["matched"] and frame is not None and frame.seq == seq
+                self.resolve(("visual.verify", request_id), frame if matched else None)
             case "visual.resolve":
                 if not self.visual_session:
                     raise ValueError("invalid desktop session")
@@ -813,6 +834,11 @@ class Session:
                 )
                 await self.emit("visual.resolved", request_id=d["request_id"], **choice)
             case "input.text.append":
+                verify = d.get("visual_verify", False)
+                if "visual_verify" in d and (
+                    type(verify) is not bool or "visual_action_limit" not in d or not self.can_verify_visual
+                ):
+                    raise ValueError("invalid visual verification request")
                 if "visual_browser" in d and ("visual_action_limit" not in d or type(d["visual_browser"]) is not bool):
                     raise ValueError("invalid visual browser request")
                 replay = d.get("replay", False)
@@ -840,7 +866,9 @@ class Session:
                         raise ValueError("invalid visual request")
                     self.request_pointer = None
                     browser = d.get("visual_browser", False)
-                    task = await self.start(d["text"], user=True, visual_limit=limit, visual_browser=browser)
+                    task = await self.start(
+                        d["text"], user=True, visual_limit=limit, visual_browser=browser, visual_verify=verify
+                    )
                     log_command(
                         session_id=self.id,
                         task_id=task["task_id"],
@@ -1041,6 +1069,38 @@ class Session:
         )
 
     @property
+    def can_verify_visual(self):
+        return self.visual_session and "visual.verify" in self.capabilities
+
+    async def verify_visual(self, brain):
+        """One local check on the final state. A refusal never causes another action."""
+        before = self.ring.newest()
+        if (
+            not self.can_verify_visual
+            or before is None
+            or self.frame_hold(before)
+            or brain._last_dispatch_t is None
+            or brain._last_posted_client_t is None
+            or self.stopping
+        ):
+            return False
+        generation = self._frame_generation
+        token = uuid.uuid4().hex
+        frame = await self.request(("visual.verify", token), "visual.verify", VISUAL_VERIFY_TIMEOUT, request_id=token)
+        return (
+            frame is not None
+            and self.can_verify_visual
+            and not self.stopping
+            and self._frame_generation == generation
+            and not self.frame_hold(frame)
+            and frame.seq > before.seq
+            and (frame.width, frame.height) == (before.width, before.height)
+            and frame.meta.get("display") == before.meta.get("display")
+            and "captured" in frame.meta
+            and shows_after(frame, brain._last_dispatch_t, brain._last_posted_client_t)
+        )
+
+    @property
     def private_capture(self):
         """Frames show only the target app's windows (Private mode)."""
         return bool(self.target_app) and self.capture_mode == "app" and not self.local
@@ -1179,6 +1239,7 @@ class Session:
         element_request=None,
         visual_limit=None,
         visual_browser=False,
+        visual_verify=False,
     ):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
@@ -1189,7 +1250,7 @@ class Session:
         self.validate_mode(mode or self.mode)
         routine = None
         if visual_limit is not None and (intent := visual_shortcut(text)) is not None:
-            return self.start_instant(text, intent, mode, decider, user=user)
+            return self.start_instant(text, intent, mode, decider, user=user, visual_verify=visual_verify)
         if user and key is None and provider is None and element_request is None and visual_limit is None:
             routine = routines.match(self.routines, text)
             if routine and (
@@ -1224,6 +1285,7 @@ class Session:
         if visual_limit is not None:
             b.cfg.visual_limit = visual_limit
             b.visual_browser = visual_browser
+            b.visual_verify = visual_verify
             b.cfg.early_done_threshold = None
             if not self.cfg.max_turns:
                 # Each action and the final observation can take up to the
@@ -1429,7 +1491,7 @@ class Session:
         "unchecked": "scroll sent, but no new screen frame came to check that anything moved.",
     }
 
-    def start_instant(self, text, intent, mode=None, decider=None, user=False):
+    def start_instant(self, text, intent, mode=None, decider=None, user=False, visual_verify=False):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
@@ -1440,7 +1502,7 @@ class Session:
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        self.job = asyncio.create_task(self.run_instant(t, intent, decider, visual_verify))
         return self.describe(t)
 
     def pointer_px(self, frame):
@@ -1450,7 +1512,7 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    async def run_instant(self, t, intent, decider=None):
+    async def run_instant(self, t, intent, decider=None, visual_verify=False):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
@@ -1477,6 +1539,12 @@ class Session:
                 moved = True
                 if ran and intent.kind in ("scroll", "repeat") and not b.cfg.dry_run:
                     moved = await b.screen_moved()
+                if ran and moved is True and visual_verify and not await self.verify_visual(b):
+                    self.stopped.add(t.id)
+                    status = "unverified"
+                    why = "AT-SPI nu a confirmat rezultatul comenzii."
+                    self.tasks.note(why, t.id)
+                    await self.emit("error", code=status, message=why)
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if ran and moved is not True:
                 self.stopped.add(t.id)
@@ -1499,7 +1567,7 @@ class Session:
                 )
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
-            else:
+            elif status != "unverified":
                 status = "done"
         except AgentActing as exc:
             self.stopped.add(t.id)

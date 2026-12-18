@@ -815,6 +815,14 @@ mod tests {
                                     .unwrap()
                                     .iter()
                                     .any(|c| c == ev::VISUAL_PLAN);
+                                assert_eq!(
+                                    got.plan,
+                                    v["data"]["capabilities"]
+                                        .as_array()
+                                        .unwrap()
+                                        .iter()
+                                        .any(|c| c == ev::VISUAL_VERIFY)
+                                );
                                 let mut response = created.clone();
                                 if let Some(nonce) = v["data"]["owner_nonce"].as_str() {
                                     assert_eq!(v["data"]["drive_consent"], true);
@@ -971,6 +979,48 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn visual_verification_requires_negotiation_and_is_per_request() {
+        for supported in [false, true] {
+            let mut hello = anthropic_brain();
+            hello["visual_actions"] = true.into();
+            if supported {
+                hello["visual_verification"] = true.into();
+            }
+            let (url, brain) = stub_brain(hello);
+            let (a, limit) = parse_visual_args(&s(&["--brain", &url, "--mode", "drive"])).unwrap();
+            let mut hooks = RunHooks::fake();
+            hooks.visual_message = Some(Box::new(|_| {}));
+            hooks.consent = Some(consent::Gate::new(None, false, Box::new(|_| Some("yes".into()))));
+            let mut lines = ["first", "second"].into_iter();
+            run_visual_ui(
+                "test",
+                &a,
+                limit,
+                TEST_OWNER.into(),
+                |_| Some("CONTROL".into()),
+                || Ok((fakes::backends(None).0, hooks)),
+                |_| {},
+                |c, _| {
+                    let line = lines.next();
+                    if line == Some("first") {
+                        c.mark_next_visual_browser();
+                        assert_eq!(c.arm_visual_verification(|_| panic!("no challenge")).is_ok(), supported);
+                    }
+                    Ok(line.map(String::from))
+                },
+            )
+            .unwrap();
+            let got = brain.join().unwrap();
+            assert_eq!(got.requests[0]["visual_browser"], true);
+            assert_eq!(
+                got.requests[0].get("visual_verify"),
+                supported.then_some(&serde_json::Value::Bool(true))
+            );
+            assert!(got.requests[1].get("visual_verify").is_none());
+        }
+    }
+
     #[test]
     fn visual_ui_proves_the_explicit_token_before_recipient_consent_and_capture() {
         for valid in [false, true] {

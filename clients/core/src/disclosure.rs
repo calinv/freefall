@@ -221,6 +221,7 @@ mod tests {
             stt: Some(stt.into()),
             voice_local: Some(voice_local),
             visual_actions: None,
+            visual_verification: None,
             element_actions: None,
             owner_proof: None,
         }

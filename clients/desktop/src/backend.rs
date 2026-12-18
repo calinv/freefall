@@ -558,6 +558,8 @@ impl Worker {
         };
         let token = owner::random_hex()?;
         let mut first = true;
+        // Hold the local result until Brain accepts the matching fresh frame.
+        let verification = Rc::new(RefCell::new(None));
         runner::run_visual_ui(
             freefall_linux::CLIENT_NAME,
             &args,
@@ -612,11 +614,12 @@ impl Worker {
                     self.observe(c);
                     first = false
                 } else {
-                    let task = self.task.borrow();
-                    if !failed && let Some(expected) = &task.expected {
-                        match self.verify_result(c, &task, expected) {
-                            Ok(message) => self.out.emit(Event::Verified(message)),
-                            Err(error) => self.out.emit(Event::Blocked(error)),
+                    if self.task.borrow().expected.is_some() {
+                        match verification.borrow_mut().take() {
+                            Some(Ok(message)) if !failed => self.out.emit(Event::Verified(message)),
+                            Some(Err(error)) => self.out.emit(Event::Blocked(error)),
+                            _ if !failed => self.out.emit(Event::Blocked("Rezultatul nu a fost verificat.".into())),
+                            _ => {}
                         }
                     }
                     self.out.foreground()
@@ -665,6 +668,24 @@ impl Worker {
                                     self.out.foreground();
                                     self.out
                                         .emit(Event::Blocked(format!("{error} Nu am trimis input în aplicație.")));
+                                    self.out.emit(Event::Ready(true));
+                                    continue;
+                                }
+                                let worker = self.clone();
+                                let local_result = verification.clone();
+                                let expected = expected.clone();
+                                if c.arm_visual_verification(move |c| {
+                                    let result = worker.verify_result(c, &worker.task.borrow(), &expected);
+                                    let matched = result.is_ok();
+                                    *local_result.borrow_mut() = Some(result);
+                                    matched
+                                })
+                                .is_err()
+                                {
+                                    self.out.foreground();
+                                    self.out.emit(Event::Blocked(
+                                        "Brain nu acceptă verificarea pentru această sesiune.".into(),
+                                    ));
                                     self.out.emit(Event::Ready(true));
                                     continue;
                                 }

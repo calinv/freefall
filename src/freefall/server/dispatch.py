@@ -421,6 +421,7 @@ class SessionBrain(Brain):
     evidence_only = False
     element_request: ElementRequest | None = None
     visual_browser = False
+    visual_verify = False
     policy: InputPolicy | None = None
     visual_idle_turns = 0
     last_visual = None
@@ -930,6 +931,16 @@ class SessionBrain(Brain):
             "visual.plan", steps=list(run.steps) if run else [], completed=run.completed if run else 0
         )
 
+    async def _run(self, task):
+        # Keep the acting lock through the final client check. No planner
+        # retry, even if an action was accepted but its effect is uncertain.
+        result = await super()._run(task)
+        if self.visual_verify and result.status in {"done", "asked"}:
+            if result.status != "done" or not self.visual_count or not await self.executor.s.verify_visual(self):
+                result.status = "unverified"
+                result.error = "AT-SPI nu a confirmat rezultatul comenzii."
+        return result
+
     async def run(self, task):
         if self.cfg.visual_limit is not None:
             try:
@@ -973,7 +984,7 @@ class SessionBrain(Brain):
                 )
         if self.execution and result.status == "done":
             source: EvidenceSource = "model"
-            if request and request.checks:
+            if self.visual_verify or (request and request.checks):
                 source = "accessibility"
             elif request and request.limit == 1 and self.execution.actions == 1:
                 source = "acknowledgement"
