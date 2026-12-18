@@ -71,11 +71,11 @@
       "additionalProperties": false,
       "properties": {
         "type": {"enum": [
-          "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
+          "session.create", "input.text.append", "visual.resolve", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
-          "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
+          "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "visual.plan", "visual.trace", "visual.resolved", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -86,6 +86,7 @@
       "allOf": [
         {"if": {"properties": {"type": {"const": "session.create"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/SessionCreate"}}}},
         {"if": {"properties": {"type": {"const": "input.text.append"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputTextAppend"}}}},
+        {"if": {"properties": {"type": {"const": "visual.resolve"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/VisualResolve"}}}},
         {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
@@ -109,6 +110,9 @@
         {"if": {"properties": {"type": {"const": "ink.draw"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/InkDraw"}}}},
         {"if": {"properties": {"type": {"const": "say"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Say"}}}},
         {"if": {"properties": {"type": {"const": "task.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskUpdated"}}}},
+        {"if": {"properties": {"type": {"const": "visual.plan"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/VisualPlan"}}}},
+        {"if": {"properties": {"type": {"const": "visual.trace"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/VisualTrace"}}}},
+        {"if": {"properties": {"type": {"const": "visual.resolved"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/VisualResolved"}}}},
         {"if": {"properties": {"type": {"const": "clock.report"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ClockReport"}}}},
         {"if": {"properties": {"type": {"const": "error"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Error"}}}},
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
@@ -173,11 +177,27 @@
       "type": "object", "required": ["text"], "additionalProperties": false,
       "properties": {
         "text": {"type": "string"},
+        "visual_action_limit": {"type": "integer", "minimum": 1, "maximum": 12, "description": "Bound real pointer and keyboard actions for an owner-authenticated interactive Linux Drive request on the selected monitor."},
+        "visual_browser": {"type": "boolean", "description": "With visual_action_limit only. The selected window is a known browser for this request. A planning hint that grants no additional access."},
+        "element_action_limit": {"type": "integer", "minimum": 1, "maximum": 12, "description": "Interactive Linux private background only. Bound AT-SPI actions for this request, observe after each one. The client also enforces its own limit. Never combined with replay, routine_only or spoken."},
         "routine_only": {"type": "boolean", "description": "Explicit Run button. Reject if the named routine is absent. Never treat the name as a new planner prompt."},
         "replay": {"type": "boolean", "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."},
         "spoken": {"type": "boolean", "description": "true: the app transcribed a push to talk on device after the brain answered error speech_fallback. Handled like the brain's own transcript: noise tags dropped, a stop word stops, the pointer from input.audio.end is kept. Never with replay or routine_only."}
       },
       "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}, {"text": "open safari", "spoken": true}]
+    },
+    "VisualResolve": {
+      "x-events": ["visual.resolve"], "x-direction": "client-to-brain", "x-swift": "VisualResolve",
+      "description": "Before a task in owner-authenticated Linux visual Drive, resolve an application role against the client's window list.",
+      "type": "object", "required": ["request_id", "text", "apps"], "additionalProperties": false,
+      "properties": {
+        "request_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "text": {"type": "string", "minLength": 1, "maxLength": 16000},
+        "apps": {"type": "array", "maxItems": 256, "items": {"type": "string", "minLength": 1, "maxLength": 256}, "description": "One application ID per candidate window in order. Never include window titles."},
+        "selected": {"type": "integer", "minimum": 0, "maximum": 255, "description": "Zero-based index of the selected window in apps."},
+        "default_browser": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Desktop file ID of the GIO default HTTPS handler without the .desktop suffix."}
+      },
+      "examples": [{"request_id": "r1", "text": "switch to my browser", "apps": ["org.gnome.TextEditor", "firefox"], "selected": 0, "default_browser": "firefox"}, {"request_id": "r2", "text": "open my browser", "apps": []}]
     },
     "RoutineStep": {
       "description": "Resolve a role and label in the live table. A type step uses a one-based word in the original request, never an arbitrary command or a field value. A plan step hands off to the normal planner.",
@@ -380,6 +400,8 @@
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
         "stt": {"type": ["string", "null"], "description": "speech-to-text spec; the app names its company in the disclosure unless voice_local"},
+        "visual_actions": {"type": "boolean", "description": "Supports owner-authenticated visual Drive requests with visual_action_limit."},
+        "element_actions": {"type": "boolean", "description": "Supports element_action_limit and post-action checks in this private Linux session."},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"freefall owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."}
@@ -486,6 +508,60 @@
         "origin": {"enum": ["user", "model"], "description": "user: typed, spoken or re-activated in the app; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."}
       },
       "examples": [{"task_id": 1, "state": "active", "title": "show me a dry run", "notes": [], "origin": "user"}]
+    },
+    "VisualResolved": {
+      "x-events": ["visual.resolved"], "x-direction": "brain-to-client", "x-swift": "VisualResolved",
+      "type": "object", "required": ["request_id", "action"], "additionalProperties": false,
+      "properties": {
+        "request_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "action": {"enum": ["focus", "default_browser", "continue", "ask"]},
+        "index": {"type": "integer", "minimum": 0, "maximum": 255, "description": "For focus, the zero-based window index in the matching visual.resolve request."},
+        "message": {"type": "string", "minLength": 1, "maxLength": 512}
+      },
+      "examples": [{"request_id": "r1", "action": "focus", "index": 1}, {"request_id": "r2", "action": "default_browser"}, {"request_id": "r3", "action": "continue"}, {"request_id": "r4", "action": "ask", "message": "Which browser window?"}]
+    },
+    "VisualPlan": {
+      "x-events": ["visual.plan"], "x-direction": "brain-to-client", "x-swift": "VisualPlan",
+      "description": "Diagnostic snapshot of the visual plan. Empty steps indicate planning. Only computer.commands authorizes execution.",
+      "type": "object", "required": ["steps", "completed"], "additionalProperties": false,
+      "properties": {
+        "steps": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 200}},
+        "completed": {"type": "integer", "minimum": 0, "maximum": 8, "description": "Number of completed steps from the start of the list."}
+      },
+      "oneOf": [
+        {"properties": {"completed": {"const": 0}, "steps": {"minItems": 0}}},
+        {"properties": {"completed": {"const": 1}, "steps": {"minItems": 1}}},
+        {"properties": {"completed": {"const": 2}, "steps": {"minItems": 2}}},
+        {"properties": {"completed": {"const": 3}, "steps": {"minItems": 3}}},
+        {"properties": {"completed": {"const": 4}, "steps": {"minItems": 4}}},
+        {"properties": {"completed": {"const": 5}, "steps": {"minItems": 5}}},
+        {"properties": {"completed": {"const": 6}, "steps": {"minItems": 6}}},
+        {"properties": {"completed": {"const": 7}, "steps": {"minItems": 7}}},
+        {"properties": {"completed": {"const": 8}, "steps": {"minItems": 8}}}
+      ],
+      "examples": [{"steps": [], "completed": 0}, {"steps": ["Open browser", "Find the help page"], "completed": 1}, {"steps": ["Open browser"], "completed": 1}]
+    },
+    "VisualTrace": {
+      "x-events": ["visual.trace"], "x-direction": "brain-to-client", "x-swift": "VisualTrace",
+      "description": "Optional Linux Drive diagnostics. Only computer.commands authorizes execution.",
+      "type": "object", "required": ["phase", "seq", "cmd_id", "verb", "source", "ms"], "additionalProperties": false,
+      "properties": {
+        "phase": {"enum": ["proposed", "blocked"]},
+        "seq": {"type": "integer", "minimum": 0},
+        "cmd_id": {"type": "string"},
+        "verb": {"type": "string"},
+        "source": {"enum": ["model", "keyboard", "instant"]},
+        "ms": {"type": "integer", "minimum": 0},
+        "x": {"type": "number"},
+        "y": {"type": "number"},
+        "keys": {"type": "string"},
+        "chars": {"type": "integer", "minimum": 0},
+        "reason": {"enum": ["tail", "navigation", "unsupported", "duplicate", "limit", "premature", "stopped", "denied", "stale", "withdrawn"]}
+      },
+      "examples": [
+        {"phase": "proposed", "seq": 8, "cmd_id": "c_000000000001", "verb": "click", "source": "model", "ms": 165, "x": 17, "y": 53},
+        {"phase": "blocked", "seq": 8, "cmd_id": "skip_123", "verb": "type", "source": "model", "ms": 192, "chars": 12, "reason": "tail"}
+      ]
     },
     "ClockReport": {
       "x-events": ["clock.report"], "x-direction": "brain-to-client", "x-swift": "ClockReport",

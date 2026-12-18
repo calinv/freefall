@@ -19,6 +19,7 @@ pub mod ev {
     // client -> brain
     pub const SESSION_CREATE: &str = "session.create";
     pub const INPUT_TEXT_APPEND: &str = "input.text.append";
+    pub const VISUAL_RESOLVE: &str = "visual.resolve";
     pub const INPUT_AUDIO_END: &str = "input.audio.end";
     pub const COMMAND_RESULTS: &str = "computer.command.results";
     pub const INPUT_NACK: &str = "computer.input.nack";
@@ -49,6 +50,9 @@ pub mod ev {
     pub const INK_DRAW: &str = "ink.draw";
     pub const SAY: &str = "say";
     pub const TASK_UPDATED: &str = "task.updated";
+    pub const VISUAL_PLAN: &str = "visual.plan";
+    pub const VISUAL_TRACE: &str = "visual.trace";
+    pub const VISUAL_RESOLVED: &str = "visual.resolved";
     pub const CLOCK_REPORT: &str = "clock.report";
     pub const ERROR: &str = "error";
     pub const LIVE_STATE: &str = "live.state";
@@ -57,9 +61,10 @@ pub mod ev {
     pub const AX_QUERY: &str = "ax.query";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 19] = [
+pub const CLIENT_TO_BRAIN: [&str; 20] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
+    ev::VISUAL_RESOLVE,
     ev::INPUT_AUDIO_END,
     ev::COMMAND_RESULTS,
     ev::INPUT_NACK,
@@ -78,7 +83,7 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: [&str; 18] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -88,6 +93,9 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::INK_DRAW,
     ev::SAY,
     ev::TASK_UPDATED,
+    ev::VISUAL_PLAN,
+    ev::VISUAL_TRACE,
+    ev::VISUAL_RESOLVED,
     ev::CLOCK_REPORT,
     ev::ERROR,
     ev::LIVE_STATE,
@@ -168,6 +176,19 @@ pub struct Envelope {
 }
 
 // ------------------------------------------------------------------ client -> brain
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VisualResolve {
+    pub request_id: String,
+    pub text: String,
+    /// Application IDs in window order, without titles.
+    pub apps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_browser: Option<String>,
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct DisplayInfo {
@@ -341,6 +362,12 @@ pub struct SessionCreated {
     /// Speech-to-text runs on this computer. Absent from older brains.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_local: Option<bool>,
+    /// Supports bounded Linux visual control on the selected display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_actions: Option<bool>,
+    /// Supports bounded interactive actions and post-action checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub element_actions: Option<bool>,
     /// The brain's answer to the owner proof: HMAC-SHA256(token,
     /// "freefall owner brain\n" + nonce). Absent when no proof was asked or
     /// the brain holds no token.
@@ -430,6 +457,24 @@ pub struct TaskUpdated {
     pub title: String,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VisualResolved {
+    pub request_id: String,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VisualPlan {
+    pub steps: Vec<String>,
+    pub completed: usize,
+}
+
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrainEvent {
@@ -441,6 +486,7 @@ pub enum BrainEvent {
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    VisualResolved(VisualResolved),
     Other(String),
 }
 
@@ -469,6 +515,7 @@ impl BrainEvent {
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            ev::VISUAL_RESOLVED => BrainEvent::VisualResolved(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

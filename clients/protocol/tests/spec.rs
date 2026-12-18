@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use freefall_protocol::brain::*;
-use freefall_protocol::{BRAIN_TO_CLIENT, CLIENT_TO_BRAIN};
+use freefall_protocol::{BRAIN_TO_CLIENT, BrainEvent, CLIENT_TO_BRAIN};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -164,6 +164,7 @@ fn client_payloads_round_trip_with_every_field() {
     check::<SessionCreate>(&s, "SessionCreate");
     check::<Display>(&s, "Display");
     check::<InputTextAppend>(&s, "InputTextAppend");
+    check::<VisualResolve>(&s, "VisualResolve");
     check::<Empty>(&s, "Empty");
     check::<CommandResults>(&s, "CommandResults");
     check::<CommandResult>(&s, "CommandResult");
@@ -187,12 +188,39 @@ fn client_payloads_round_trip_with_every_field() {
 #[test]
 fn brain_payloads_round_trip_with_every_field() {
     let s = spec();
+    check::<freefall_protocol::VisualPlan>(&s, "VisualPlan");
+    check::<VisualResolved>(&s, "VisualResolved");
     check::<SafetyEvent>(&s, "SafetyEvent");
     check::<ClockReport>(&s, "ClockReport");
     check::<InkDraw>(&s, "InkDraw");
     check::<LiveState>(&s, "LiveState");
     check::<LiveTranscript>(&s, "LiveTranscript");
     check::<LiveActivity>(&s, "LiveActivity");
+}
+
+#[test]
+fn visual_plan_is_a_display_only_event() {
+    for data in spec()["$defs"]["VisualPlan"]["examples"].as_array().unwrap() {
+        let reply = json!({"type":"visual.plan","id":"e","session":"s","ts":1,"data":data});
+        assert_eq!(
+            BrainEvent::parse(&reply.to_string()).unwrap(),
+            BrainEvent::Other("visual.plan".into())
+        );
+    }
+}
+
+#[test]
+fn visual_resolution_returns_a_typed_reply() {
+    let reply = r#"{"type":"visual.resolved","id":"e","session":"s","ts":1,"data":{"request_id":"r","action":"focus","index":0}}"#;
+    assert_eq!(
+        BrainEvent::parse(reply).unwrap(),
+        BrainEvent::VisualResolved(VisualResolved {
+            request_id: "r".into(),
+            action: "focus".into(),
+            index: Some(0),
+            message: None,
+        })
+    );
 }
 
 #[test]

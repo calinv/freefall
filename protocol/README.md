@@ -53,13 +53,77 @@ on one side and not here fails the tests.
   (pid plus start time) and fails closed (no window, no frame; a foreign frame
   or a reused pid stops capture for good).
 - Accessibility reads only the bound target. Secure text fields and everything
-  under them are never read or listed. Another app's name never goes to the
-  brain (`client.state.frontmost_app` is the target's name or null).
+  under them are never read or listed. In Private mode another app's name
+  never goes to the brain (`client.state.frontmost_app` is the target's name
+  or null).
 - Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
 - Drawings never post input and are never drawn over a password field.
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.
+
+## Interactive Linux requests
+
+The owner-authenticated Linux client can request visual control with
+explicit Drive consent and a screen source. The brain advertises
+`visual_actions: true` in `session.created`. Each `input.text.append`
+carries the user's text and a `visual_action_limit` of 1 through 12.
+With this limit, the client may send `visual_browser: true` when the selected
+window is a known browser. This hint applies only to that request, omits the
+application name and grants no additional access. Absent or false means
+the client supplied no browser hint.
+Only one of the visual and element limits may be present. Neither works
+with replay, routine-only requests or speech fallback.
+
+Before starting a task in this mode, the client can send `visual.resolve`
+to match a role such as “my browser” to a local window. It sends a
+`request_id`, the user's `text` and up to 256 application IDs in window
+order (`apps`), without titles. The optional `selected` is a zero-based
+index into that list. The optional `default_browser` is the desktop file
+ID of the GIO default HTTPS handler with the `.desktop` suffix removed.
+
+The client matches `visual.resolved` by `request_id`. For `focus`, it
+looks up `index` in the same window list. For `default_browser`, it uses
+the system default. For `continue`, it keeps the current target. For
+`ask`, it can show the user the reply's `message`. This exchange starts
+no task and grants no input budget.
+
+The client arms input for one task at a time. A successful action invalidates
+earlier frame mappings for input, and a failed post closes the budget.
+The visual planner gets a fresh screenshot before its next action. No
+accessibility tree is sent for a screen source. Safety confirmations
+remain separate from granting Drive access at startup.
+
+With `FREEFALL_DESKTOP_TRACE=1` on the brain, owner-authenticated Linux Drive
+sessions sharing the full screen also receive `visual.trace`. A `proposed`
+command shares its ID with the safety check and any eventual command or
+`blocked` event. Lines skipped before the check have only a `blocked` event
+with a unique `skip_` ID. Only `computer.commands` requests execution.
+The source is `model`, `keyboard` for prepared browser input, or `instant`
+for a direct shortcut. Coordinates refer to JPEG pixels in frame `seq`.
+The elapsed time `ms` runs from the planner request to line completion
+(zero for direct input). Traces include normalized key chords, character
+counts and fixed reason codes. They omit typed text and spoken summaries.
+
+Each `visual.plan` event replaces the displayed plan. An empty `steps`
+list and `completed: 0` indicate planning. Otherwise, `steps` lists up to
+eight descriptions of 1–200 characters each. The first `completed` steps
+are done. This count cannot exceed the list length. The plan is for
+display only and grants no input authority.
+
+For Linux sessions in background mode with private app capture, the brain
+advertises `element_actions: true` in `session.created`. An interactive
+client waits for this flag before sharing frames or submitting a task.
+It sends `element_action_limit` (integer from 1 through 12) with the user's
+original `input.text.append`. A reviewed local transcript uses the same
+message. Replay, routine-only requests and speech fallback are incompatible
+with this field. Other requests keep their existing behavior.
+
+Both ends bound app actions per request. After a press or text insertion,
+the client invalidates old element bindings. The brain waits for a new frame
+with its matching element table before replanning. Only the user's [literal
+checks](../clients/README.md#type-or-speak-to-freefall-in-a-linux-session)
+can produce a confirmed count. A missing required check prevents success.
 
 ## Saved routines
 

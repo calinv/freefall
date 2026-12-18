@@ -5,6 +5,7 @@ public enum EventType {
     // client -> brain
     public static let sessionCreate = "session.create"
     public static let inputTextAppend = "input.text.append"
+    public static let visualResolve = "visual.resolve"
     public static let inputAudioEnd = "input.audio.end"
     public static let commandResults = "computer.command.results"
     public static let inputNack = "computer.input.nack"
@@ -39,6 +40,9 @@ public enum EventType {
     public static let inkDraw = "ink.draw"
     public static let say = "say"
     public static let taskUpdated = "task.updated"
+    public static let visualResolved = "visual.resolved"
+    public static let visualPlan = "visual.plan"
+    public static let visualTrace = "visual.trace"
     public static let clockReport = "clock.report"
     public static let error = "error"
 }
@@ -675,6 +679,40 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
         origin = try? c.decode(String.self, forKey: .origin)
         routine = try? c.decode(RoutinePlan.self, forKey: .routine)
     }
+}
+
+public struct VisualResolve: Codable, Equatable, Sendable {
+    public var request_id: String
+    public var text: String
+    public var apps: [String]
+    public var selected: Int?
+    public var default_browser: String?
+}
+
+public struct VisualResolved: Codable, Equatable, Sendable {
+    public var request_id: String
+    public var action: String
+    public var index: Int?
+    public var message: String?
+}
+
+public struct VisualPlan: Codable, Equatable, Sendable {
+    public var steps: [String]
+    public var completed: Int
+}
+
+public struct VisualTrace: Codable, Equatable, Sendable {
+    public var phase: String
+    public var seq: Int
+    public var cmd_id: String
+    public var verb: String
+    public var source: String
+    public var ms: Int
+    public var x: Double?
+    public var y: Double?
+    public var keys: String?
+    public var chars: Int?
+    public var reason: String?
 }
 
 public struct ClockReport: Codable, Equatable, Sendable {
