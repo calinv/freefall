@@ -36,13 +36,18 @@ fn step_color(s: &Step) -> Color32 {
         GOLD
     }
 }
-fn command_log_path() -> std::path::PathBuf {
+fn log_notice(ui: &mut Ui) {
     use std::path::PathBuf;
-    std::env::var_os("XDG_STATE_HOME")
+    let directory = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state"))
-        .join("freefall/commands.jsonl")
+        .join("freefall");
+    ui.colored_label(GOLD, "Dacă bifezi Jurnal comenzi, ambele fișiere se salvează în toate modurile, inclusiv Auto, și rămân pe disc după Stop. Evită datele sensibile.");
+    ui.label("Textul comenzilor primite de Brain");
+    ui.small(directory.join("commands.jsonl").display().to_string());
+    ui.label("Coordonate și metadate, fără imagini, text tastat sau nume de taste");
+    ui.small(directory.join("debug.jsonl").display().to_string());
 }
 fn panel() -> Frame {
     Frame::new().fill(PANEL).inner_margin(16)
@@ -248,6 +253,7 @@ pub struct App {
     model: usize,
     action_limit: u8,
     log_commands: bool,
+    debug_unavailable: bool,
     engine: Engine,
     mode: RunMode,
     ready: bool,
@@ -404,9 +410,15 @@ impl App {
             self.focus = true;
         }
     }
-    fn clear(&mut self) {
+    fn clear_history(&mut self) {
         self.texture = None;
         self.timeline = Timeline::default();
+        self.zoom = false;
+        self.replay = None;
+        self.reveal = false;
+    }
+    fn clear(&mut self) {
+        self.clear_history();
         self.expected = None;
         self.target = Target::Missing;
         self.running = false;
@@ -419,7 +431,7 @@ impl App {
         self.question = None;
         self.control.clear();
         self.escape = None;
-        self.reveal = false;
+        self.debug_unavailable = false;
         self.log_commands = false;
         self.engine = Engine::default();
         self.input.clear();
@@ -588,6 +600,7 @@ impl App {
                     self.paused = false;
                     self.focus = true;
                 }
+                Event::DebugUnavailable => self.debug_unavailable = true,
                 Event::Trace(step) => self.timeline.record(step),
                 Event::Blocked(e) => {
                     self.blocked = true;
@@ -607,11 +620,6 @@ impl App {
                 }
                 Event::Result(id, ok) => {
                     if let Some(s) = self.timeline.steps.iter_mut().find(|s| s.cmd_id == id) {
-                        if self.mode != RunMode::Auto
-                            && let Some(seq) = s.seq
-                        {
-                            eprintln!("desktop · frame #{seq} · {} · ok={ok}", s.title());
-                        }
                         s.ok = Some(ok)
                     }
                 }
@@ -802,12 +810,16 @@ impl App {
                 }
                 ui.separator();
                 ui.add_enabled_ui(!self.running, |ui| {
-                    for (mode, title) in [
-                        (RunMode::Step, "Pas cu pas"),
-                        (RunMode::Debug, "Debug"),
-                        (RunMode::Auto, "Auto"),
+                    for (mode, title, hint) in [
+                        (RunMode::Step, "Pas cu pas", "Confirmi fiecare acțiune și vezi cadrele în memorie."),
+                        (RunMode::Debug, "Debug", "Vezi cadrele și mișcarea cursorului în memorie. Pentru salvarea jurnalelor, bifează Jurnal comenzi înainte de autorizare."),
+                        (RunMode::Auto, "Auto", "Vezi pașii fără imagini. Trecerea la Auto șterge istoricul din memorie."),
                     ] {
-                        ui.selectable_value(&mut self.mode, mode, title);
+                        let response = ui.selectable_value(&mut self.mode, mode, title);
+                        if response.changed() && mode == RunMode::Auto {
+                            self.clear_history();
+                        }
+                        response.on_hover_text(hint);
                     }
                 });
                 ui.separator();
@@ -976,9 +988,20 @@ impl App {
                 }
             });
         });
-        ui.add_enabled(self.session.is_none(), Checkbox::new(&mut self.log_commands, "Jurnal comenzi"))
-            .on_hover_text("Salvează pe disc comenzile primite de Brain în toate modurile. Pot conține date private. Alege înainte de autorizare.")
-            .on_disabled_hover_text("Oprește partajarea pentru a schimba salvarea comenzilor.");
+        ui.add_enabled(
+            self.session.is_none(),
+            Checkbox::new(&mut self.log_commands, "Jurnal comenzi"),
+        )
+        .on_hover_ui(log_notice)
+        .on_disabled_hover_ui(|ui| {
+            ui.label("Oprește partajarea pentru a schimba salvarea jurnalelor.");
+            if self.log_commands {
+                log_notice(ui);
+            }
+        });
+        if self.debug_unavailable {
+            ui.colored_label(GOLD, "Nu am putut salva datele în debug.jsonl.");
+        }
         ui.add_enabled_ui(self.session.is_none(), |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.engine, Engine::Freefall, "Freefall nativ");
@@ -1386,27 +1409,28 @@ impl App {
             ui.set_width(490.);
             ui.heading(if control{"Autorizează controlul"}else{"Confirmă partajarea"});
             if control{
-                let app=self.target.label();
-                ui.colored_label(MINT,format!("{app}   /   {}",MODELS[self.model].0));
-                if let Some(source)=self.screens.get(self.screen){
-                    ui.colored_label(if source.all {GOLD} else {MINT},source.label());
-                    if !source.all && self.screens.len()>1 && std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                        ui.label("Sistemul poate autoriza toate monitoarele. Freefall citește și trimite către Brain doar imaginea monitorului selectat.");
+                ScrollArea::vertical().max_height((ctx.screen_rect().height() - 230.).max(100.)).show(ui, |ui| {
+                    let app=self.target.label();
+                    ui.colored_label(MINT,format!("{app}   /   {}",MODELS[self.model].0));
+                    if let Some(source)=self.screens.get(self.screen){
+                        ui.colored_label(if source.all {GOLD} else {MINT},source.label());
+                        if !source.all && self.screens.len()>1 && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                            ui.label("Sistemul poate autoriza toate monitoarele. Freefall citește și trimite către Brain doar imaginea monitorului selectat.");
+                        }
                     }
-                }
-                if matches!(self.target, Target::Front) {
-                    ui.label("La fiecare comandă folosesc fereastra din prim-plan din zona aleasă, cu excepția Freefall. Poți spune „Treci la Firefox” sau „Schimbă fereastra”.");
-                }
-                ui.label(format!("Se partajează întreaga zonă aleasă, inclusiv notificările. Mouse-ul și tastatura pot acționa în orice fereastră activă, chiar pe alt monitor. Limita de acțiuni per cerere rămâne {} până la oprirea sesiunii.", self.action_limit));
-                ui.label("Brain identifică aplicațiile din zona aleasă după nume. Lista rămâne pe acest dispozitiv.");
-                if self.log_commands {
-                    ui.colored_label(GOLD, "Jurnal comenzi activ. Textul primit de Brain rămâne pe disc și după Stop. Evită datele sensibile.");
-                    ui.label(command_log_path().display().to_string());
-                }
-                if self.model==2{
-                    ui.colored_label(GOLD,"Codex va trimite capturile, comenzile și textul aplicațiilor către OpenAI prin contul ChatGPT.");
-                }
-                ui.label("Pe Wayland confirmă accesul și scurtătura de oprire. Pe X11 apasă Esc de două ori pentru oprire de urgență.");
+                    if matches!(self.target, Target::Front) {
+                        ui.label("La fiecare comandă folosesc fereastra din prim-plan din zona aleasă, cu excepția Freefall. Poți spune „Treci la Firefox” sau „Schimbă fereastra”.");
+                    }
+                    ui.label(format!("Se partajează întreaga zonă aleasă, inclusiv notificările. Mouse-ul și tastatura pot acționa în orice fereastră activă, chiar pe alt monitor. Limita de acțiuni per cerere rămâne {} până la oprirea sesiunii.", self.action_limit));
+                    ui.label("Brain identifică aplicațiile din zona aleasă după nume. Lista rămâne pe acest dispozitiv.");
+                    if self.log_commands {
+                        log_notice(ui);
+                    }
+                    if self.model==2{
+                        ui.colored_label(GOLD,"Codex va trimite capturile, comenzile și textul aplicațiilor către OpenAI prin contul ChatGPT.");
+                    }
+                    ui.label("Pe Wayland confirmă accesul și scurtătura de oprire. Pe X11 apasă Esc de două ori pentru oprire de urgență.");
+                });
                 ui.label("Scrie CONTROL pentru a continua.");
                 let edit=ui.add(TextEdit::singleline(&mut self.control).desired_width(f32::INFINITY));
                 if edit.lost_focus()&&ui.input(|i|i.key_pressed(Key::Enter))&&self.control=="CONTROL"{
@@ -1517,6 +1541,7 @@ fn shortcut_preview_switches_textures_and_preserves_the_original_frame() {
     use freefall_linux::pixels::Canvas;
     let ctx = Context::default();
     let mut app = App::initial(&ctx);
+    app.mode = RunMode::Debug;
     let render = |app: &mut App| {
         let _ = ctx.run(RawInput::default(), |ctx| {
             CentralPanel::default().show(ctx, |ui| app.preview(ui, ctx));
@@ -1547,6 +1572,16 @@ fn shortcut_preview_switches_textures_and_preserves_the_original_frame() {
     assert_eq!(app.timeline.current().unwrap().detail(), "CTRL+T");
     app.timeline.selected = None;
     assert_eq!(render(&mut app), 14);
+
+    app.log_commands = true;
+    app.debug_unavailable = true;
+    app.reveal = true;
+    app.clear_history();
+    assert!(app.texture.is_none() && app.timeline.image().is_none());
+    assert!(app.timeline.steps.is_empty() && !app.reveal);
+    assert!(app.log_commands && app.debug_unavailable);
+    app.clear();
+    assert!(!app.log_commands && !app.debug_unavailable);
 }
 
 #[test]

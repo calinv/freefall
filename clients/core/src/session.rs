@@ -87,6 +87,8 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 pub type VisualConfirm = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 
 pub type VisualFrame = Box<dyn FnMut(u32, &[u8])>;
+/// Optional local capture diagnostics. Never passes pixel data to a log sink.
+pub type VisualCapture = Box<dyn FnMut(&FrameMeta, Option<(Duration, bool)>)>;
 /// The UI checks the exact global positions that the input backend will use.
 pub type VisualBefore = Box<dyn FnMut(&WireCommand, &[plan::PlannedEvent]) -> bool>;
 /// Optional desktop pointer driver. Called only after approval and budget checks.
@@ -206,6 +208,7 @@ pub struct Client<T: Transport> {
     pub visual_confirm: Option<VisualConfirm>,
     /// Local UI only. The JPEG and raw brain messages can contain private data.
     pub visual_frame: Option<VisualFrame>,
+    pub visual_capture: Option<VisualCapture>,
     pub visual_message: Option<VisualMessage>,
     /// Called only for validated physical input. False closes this request.
     pub visual_before: Option<VisualBefore>,
@@ -250,6 +253,7 @@ impl<T: Transport> Client<T> {
             monitor: None,
             visual_confirm: None,
             visual_frame: None,
+            visual_capture: None,
             visual_message: None,
             visual_before: None,
             visual_pointer: None,
@@ -518,6 +522,7 @@ impl<T: Transport> Client<T> {
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
             return Ok(false);
         }
+        let mut sample_info = None;
         if let Some(budget) = &mut self.visual_action
             && let Some(sample) = self.b.capture.last_sample_time()
         {
@@ -528,6 +533,7 @@ impl<T: Transport> Client<T> {
                 return Ok(false);
             }
             let reused = budget.last_sample == Some(sample);
+            sample_info = Some((sample.elapsed(), reused));
             budget.last_sample = Some(sample);
             self.log.push(format!(
                 "visual source: frame #{} · age {} ms · reused={reused}",
@@ -556,6 +562,9 @@ impl<T: Transport> Client<T> {
             captured: Some(captured),
         };
         self.send(ev::FRAME_META, &meta)?;
+        if let Some(record) = &mut self.visual_capture {
+            record(&meta, sample_info);
+        }
         self.frames.push_back((
             seq,
             Mapping {
@@ -1250,6 +1259,11 @@ mod tests {
                 assert!(!jpeg.is_empty());
                 frames.borrow_mut().push(format!("frame {seq}"));
             }));
+            let metadata = seen.clone();
+            c.visual_capture = Some(Box::new(move |frame, _| {
+                assert!(frame.captured.is_some() && frame.width > 0 && frame.height > 0);
+                metadata.borrow_mut().push(format!("metadata {}", frame.seq));
+            }));
             let messages = seen.clone();
             c.visual_message = Some(Box::new(move |text| {
                 assert!(text.contains(ev::SAFETY_STARTED));
@@ -1306,6 +1320,7 @@ mod tests {
                 seen.borrow().as_slice(),
                 [
                     "frame 1",
+                    "metadata 1",
                     "message",
                     "bad false",
                     "done true",

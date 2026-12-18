@@ -6,6 +6,14 @@
 
 > Recenziile istorice care menționează planificarea sau revizuirea pașilor prin Hermes descriu prototipul retras. Rezultatele respective nu evaluează [Hermes Agent](planning.md).
 
+## Trasabilitatea acțiunilor în Brain și în clientul Linux
+
+Am verificat cum se leagă propunerea din Brain de poziția cursorului, rezultatul execuției și prima observație acceptată după acțiune. Ultimul cadru trimis de client la primirea propunerii poate fi mai nou decât cel folosit pentru decizie. Diferența singură nu dovedește că agentul a folosit o imagine depășită.
+
+Am simulat un clic urmat de o repetare blocată în Auto, Debug și Pas cu pas. Am verificat și jurnalizarea dezactivată, filtrarea datelor private și rotația fișierelor. Jurnalul tehnic exclude capturile și textul tastat. Jurnalul de comenzi poate păstra cererea utilizatorului.
+
+Au trecut 1.266 de teste Python, 164 de teste Rust, Ruff, Clippy și compilarea Linux cu PipeWire. Rămân [proba pe desktopul KDE](../test-desktop-kde.md) și compilarea pe macOS.
+
 ## Selecția motorului și execuția prin Hermes Agent
 
 Am verificat împreună selectorul desktop și traseul comenzilor până la client. Freefall nativ pornește independent. Hermes Agent păstrează o conversație pe durata cererii și refolosește procesul între cereri. Erorile de comunicare opresc cererea fără reluarea acțiunii sau schimbarea automată a motorului.

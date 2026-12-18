@@ -105,6 +105,15 @@ The elapsed time `ms` runs from the planner request to line completion
 (zero for direct input). Traces include normalized key chords, character
 counts and fixed reason codes. They omit typed text and spoken summaries.
 
+The desktop also sets `FREEFALL_DESKTOP_DEBUG_EVENTS=1` when command
+logging is enabled. Extended traces include task and turn IDs, frame size,
+display ID, drag destination, scroll deltas and click button/count where
+applicable. When the visual loop accepts a post-input frame, it emits an
+`observed` trace with the original command ID and `seq`, plus `after_seq`.
+This event confirms a new observation. It neither requests input nor
+asserts that the intended change occurred. The client stores only selected
+metadata locally and omits key names from persistent action logs.
+
 Both native Freefall and Hermes Agent use the same visual command, trace
 and verification events. The agent conversation stays on a private channel
 between Brain and its worker. Agent tool calls must pass the same safety

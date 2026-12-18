@@ -35,4 +35,10 @@ Pentru proba cu două butoane, repetă aceeași cerere în aceeași sesiune, inc
 - **Schimbarea piesei cu Hermes Agent.** Cu o listă care are o piesă următoare, cere „Dacă se redă muzică, pune-o pe pauză, apoi selectează piesa următoare și pornește redarea”. Notează titlul inițial. Verifică dacă s-a schimbat o singură dată și dacă poziția avansează la final. Repetă din pauză. Dacă aplicația pornește automat piesa următoare, ultimul pas trebuie să se încheie fără încă un clic.
 - **Două monitoare.** Repetă prima probă cu cursorul pornind de pe ecranul nepartajat. Pentru a schimba monitorul partajat, oprește sesiunea, mută fereastra de test pe celălalt ecran și autorizează-l. Compară locul real cu punctul din Debug la fiecare scară de afișare.
 
-Dacă apare o eroare, notează înainte de **Stop** comanda, ora, monitorul, scalarea, numărul cadrului și efectul real. Istoricul vizual se șterge la oprire. **Jurnal comenzi**, opțional înainte de autorizare, păstrează textul pe disc după oprire, de obicei în `~/.local/state/freefall/commands.jsonl`. Evită datele private în jurnal și capturi.
+## Diagnostic după o comandă
+
+**Auto** este modul implicit. În **Istoric**, bifează **Jurnal comenzi** înainte de autorizare pentru a putea analiza ulterior o cerere în oricare dintre cele trei moduri. **Debug** îți permite să vezi pe loc capturile și traiectoria cursorului. Trecerea la Auto sau oprirea sesiunii șterge istoricul vizual din memorie.
+
+Pentru ultima cerere vizuală rulează `python3 scripts/inspect-desktop-log.py` din rădăcina proiectului. Pentru o cerere anterioară adaugă `--task-id N`. Verifică dacă punctul propus în imagine corespunde țintei de pe desktop, dacă poziția măsurată a cursorului a ajuns acolo și dacă acțiunea a primit confirmare. Un pas blocat înainte de execuție nu are rezultat de la client. Compară cadrul folosit de agent cu ultimul trimis și cu cel acceptat după acțiune.
+
+Fișierele rămân pe disc după Stop, de obicei în `~/.local/state/freefall/`. `commands.jsonl` poate conține textul comenzilor. `debug.jsonl` păstrează metadatele acțiunilor, fără imagini, audio, text tastat sau nume de taste. Dacă problema ține de conținutul imaginii, verifică previzualizarea înainte de Stop. Evită datele private în timpul probelor.

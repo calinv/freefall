@@ -1,4 +1,5 @@
 use crate::{
+    diagnostics::Journal,
     platform::bridge,
     pointer,
     screens::{Region, Selection},
@@ -61,8 +62,8 @@ impl Engine {
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum RunMode {
-    Auto,
     #[default]
+    Auto,
     Debug,
     Step,
 }
@@ -95,12 +96,19 @@ pub struct Question {
     pub until: Instant,
 }
 
-fn visual_event(raw: &str) -> Option<Event> {
+fn visual_event(raw: &str, journal: &Journal) -> Option<Event> {
     let event: Envelope = serde_json::from_str(raw).ok()?;
+    journal.message(&event);
+    // A follow-up observation annotates an earlier proposal. Never add a
+    // second step to the visual timeline or clear a blocked step's reason.
+    if event.kind == "visual.trace" && event.data["phase"] == "observed" {
+        return None;
+    }
     Step::from_event(event).map(Event::Trace)
 }
 
 pub enum Event {
+    DebugUnavailable,
     Ask(Question),
     Ready(bool),
     Verified(String),
@@ -187,6 +195,7 @@ impl Control {
         .env("FREEFALL_OWNER_BRAIN", &args.brain)
         .env("FREEFALL_DESKTOP_TRACE", "1")
         .env("FREEFALL_HERMES", self.engine.env_value())
+        .env("FREEFALL_DESKTOP_DEBUG_EVENTS", if log_commands { "1" } else { "0" })
         .env("FREEFALL_DESKTOP_COMMAND_LOG", if log_commands { "1" } else { "0" });
         if self.engine != Engine::Freefall {
             cmd.env("FREEFALL_EXIT_WITH_APP", "1").stdin(Stdio::piped());
@@ -279,7 +288,9 @@ impl Session {
         let ctl = control.clone();
         thread::spawn(move || {
             let out = Output { ctx, tx };
+            let notify = out.clone();
             let worker = Worker {
+                journal: Journal::open(log_commands, move || notify.emit(Event::DebugUnavailable)),
                 out: out.clone(),
                 ctl: ctl.clone(),
                 monitor: Rc::new(RefCell::new(Box::new(Vec::new))),
@@ -291,6 +302,7 @@ impl Session {
             };
             let result = worker.run(provider, requests, limit, log_commands);
             let stop = ctl.stopped();
+            worker.journal.finish(if stop { "interrupted" } else { "disconnected" });
             ctl.shutdown();
             if worker.task.borrow().hide {
                 out.foreground()
@@ -316,6 +328,7 @@ impl Drop for Session {
 // draining the OS stop monitor, but never treat a dialog click as agent input.
 #[derive(Clone)]
 struct Worker {
+    journal: Journal,
     out: Output,
     ctl: Arc<Control>,
     monitor: Rc<RefCell<UserMonitor>>,
@@ -510,10 +523,15 @@ impl Worker {
             }
         }));
         let w = self.clone();
+        if self.journal.enabled() {
+            let journal = self.journal.clone();
+            c.visual_capture = Some(Box::new(move |meta, sample| journal.capture(meta, sample)));
+        }
         let approved = Rc::new(RefCell::new(None));
         let confirmed = approved.clone();
         c.visual_confirm = Some(Box::new(move |r| {
             let yes = w.ask(Kind::Action, &r.summary);
+            w.journal.approval(r.cmd_id.as_deref(), yes);
             if yes {
                 *confirmed.borrow_mut() = r.cmd_id.clone();
             }
@@ -528,12 +546,14 @@ impl Worker {
             }
             let agreed = approved.borrow_mut().take().as_ref() == Some(&cmd.cmd_id);
             let pause = w.ctl.pause.swap(false, SeqCst);
-            if (pause || (t.mode == RunMode::Step && !agreed))
-                && !w.ask(Kind::Action, &format!("Permiți această acțiune?   {}", cmd.line))
-            {
-                // The core closes the current action budget on refusal.
-                w.out.emit(Event::Status("Pas refuzat. Poți da o nouă comandă.".into()));
-                return false;
+            if pause || (t.mode == RunMode::Step && !agreed) {
+                let yes = w.ask(Kind::Action, &format!("Permiți această acțiune?   {}", cmd.line));
+                w.journal.approval(Some(&cmd.cmd_id), yes);
+                if !yes {
+                    // The core closes the current action budget on refusal.
+                    w.out.emit(Event::Status("Pas refuzat. Poți da o nouă comandă.".into()));
+                    return false;
+                }
             }
             if w.ctl.stopped() {
                 return false;
@@ -560,18 +580,20 @@ impl Worker {
                 w.out.emit(Event::Detail(cmd.cmd_id.clone(), caption));
             }
             let mut arbiter = InputArbiter::new();
+            let mut targets = Vec::new();
+            let mut positions = Vec::new();
             let result = pointer::post(
                 map,
                 events,
                 input,
                 |points| {
+                    if w.journal.enabled() && targets.is_empty() {
+                        targets.extend_from_slice(points);
+                    }
                     let reply = w.check(&task, Some(points))?;
                     let cursor = serde_json::from_value(reply["cursor"].clone()).map_err(|_| "Poziție invalidă")?;
-                    if debug {
-                        eprintln!(
-                            "desktop · frame #{} · target {points:?} · cursor {cursor:?}",
-                            cmd.frame_seq.or(cmd.seq).unwrap_or_default()
-                        );
+                    if w.journal.enabled() {
+                        positions.push(cursor);
                     }
                     Ok(cursor)
                 },
@@ -590,6 +612,7 @@ impl Worker {
                 },
                 end,
             );
+            w.journal.pointer(cmd, map, &targets, &positions, result.is_ok());
             if let Err(ref err) = result {
                 w.out.emit(Event::Blocked(err.clone()));
             }
@@ -597,7 +620,9 @@ impl Worker {
         }));
         let out = self.out.clone();
         let evidence = self.evidence.clone();
+        let journal = self.journal.clone();
         c.visual_result = Some(Box::new(move |cmd, result| {
+            journal.result(cmd, result);
             let via = result.observed.as_ref().and_then(|v| v["via"].as_str());
             evidence.borrow_mut().record(result.ok, via);
             out.emit(Event::Result(cmd.cmd_id.clone(), result.ok))
@@ -652,7 +677,7 @@ impl Worker {
                 eprintln!("desktop · {}", self.selection.label());
                 let w = self.clone();
                 hooks.visual_message = Some(Box::new(move |raw| {
-                    if let Some(event) = visual_event(raw) {
+                    if let Some(event) = visual_event(raw, &w.journal) {
                         w.out.emit(event)
                     }
                 }));
@@ -695,6 +720,7 @@ impl Worker {
                             _ => {}
                         }
                     }
+                    self.journal.finish(if failed { "failed" } else { "completed" });
                     self.out.foreground()
                 }
                 *self.task.borrow_mut() = Task::default();
@@ -721,9 +747,20 @@ impl Worker {
                             continue;
                         }
                         Ok(Request::Visual(t)) => {
+                            if let Some(session) = c.session.as_deref() {
+                                self.journal.begin(
+                                    session,
+                                    t.mode,
+                                    self.ctl.engine,
+                                    limit,
+                                    self.selection.region(),
+                                    t.expected.is_some(),
+                                );
+                            }
                             let result = match self.focus(&t.window, &t.text, false) {
                                 Ok(value) => value,
                                 Err(e) => {
+                                    self.journal.finish("focus_failed");
                                     self.out.foreground();
                                     self.out.emit(Event::Status(e));
                                     self.out.emit(Event::Ready(true));
@@ -738,6 +775,7 @@ impl Worker {
                                     Err(error) => Some(error),
                                 };
                                 if let Some(error) = error {
+                                    self.journal.finish("precondition_failed");
                                     self.out.foreground();
                                     self.out
                                         .emit(Event::Blocked(format!("{error} Nu am trimis input în aplicație.")));
@@ -750,11 +788,13 @@ impl Worker {
                                 if c.arm_visual_verification(move |c| {
                                     let result = worker.verify_result(c, &worker.task.borrow(), &expected);
                                     let matched = result.is_ok();
+                                    worker.journal.verification(matched);
                                     *local_result.borrow_mut() = Some(result);
                                     matched
                                 })
                                 .is_err()
                                 {
+                                    self.journal.finish("verification_unavailable");
                                     self.out.foreground();
                                     self.out.emit(Event::Blocked(
                                         "Brain nu acceptă verificarea pentru această sesiune.".into(),
@@ -812,7 +852,9 @@ fn session_engines_restrict_hermes_to_local_models() {
 #[test]
 fn agent_preserves_debug_actions_without_planner_events() {
     let trace = r#"{"type":"visual.trace","data":{"cmd_id":"a","source":"model","verb":"click","seq":1,"x":100,"y":44,"ms":200}}"#;
-    assert!(matches!(visual_event(trace), Some(Event::Trace(step)) if step.verb == "click"));
+    assert!(matches!(visual_event(trace, &Journal::default()), Some(Event::Trace(step)) if step.verb == "click"));
+    let observed = r#"{"type":"visual.trace","data":{"phase":"observed","cmd_id":"a","source":"model","verb":"click","seq":1,"after_seq":2,"ms":200}}"#;
+    assert!(visual_event(observed, &Journal::default()).is_none());
     let plan = r#"{"type":"visual.plan","data":{"steps":["A"],"completed":0}}"#;
-    assert!(visual_event(plan).is_none());
+    assert!(visual_event(plan, &Journal::default()).is_none());
 }

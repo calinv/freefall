@@ -718,6 +718,18 @@ public struct VisualTrace: Codable, Equatable, Sendable {
     public var ms: Int
     public var x: Double?
     public var y: Double?
+    public var width: Int?
+    public var height: Int?
+    public var display: Int?
+    public var turn: Int?
+    public var task_id: Int?
+    public var after_seq: Int?
+    public var x2: Double?
+    public var y2: Double?
+    public var dx: Double?
+    public var dy: Double?
+    public var button: String?
+    public var count: Int?
     public var keys: String?
     public var chars: Int?
     public var reason: String?

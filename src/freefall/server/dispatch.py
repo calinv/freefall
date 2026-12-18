@@ -562,13 +562,34 @@ class SessionExecutor(Brain):
         return el
 
     trace_source = "model"
+    _pending_trace = None
+
+    def _trace_enabled(self):
+        return (
+            not self._releasing and os.environ.get("FREEFALL_DESKTOP_TRACE") == "1" and self.executor.s.visual_session
+        )
 
     async def _trace(self, cmd, timing, frame, *, cmd_id=None, reason=None):
         """Show only structured facts. Raw lines and gate messages can contain private text."""
         s = self.executor.s
-        if self._releasing or os.environ.get("FREEFALL_DESKTOP_TRACE") != "1" or not s.visual_session:
+        if not self._trace_enabled():
             return
         fields = {}
+        debug = os.environ.get("FREEFALL_DESKTOP_DEBUG_EVENTS") == "1"
+        if debug:
+            fields.update(
+                width=frame.width, height=frame.height, display=frame.meta.get("display", 0), turn=timing.turn
+            )
+            if s.current is not None:
+                fields["task_id"] = s.current
+            if cmd.verb == "drag":
+                fields.update(x2=cmd.args["x2"], y2=cmd.args["y2"])
+            elif cmd.verb == "scroll":
+                fields.update(dx=cmd.args["dx"], dy=cmd.args["dy"])
+            elif cmd.verb in {"click", "double"}:
+                fields.update(
+                    button=cmd.args.get("button", "left"), count=cmd.args.get("count", 2 if cmd.verb == "double" else 1)
+                )
         if point := target(cmd, frame):
             fields.update(x=point["x"], y=point["y"])
         if cmd.verb == "press":
@@ -580,16 +601,15 @@ class SessionExecutor(Brain):
         elapsed = 0
         if timing.line_done_t is not None and timing.request_t is not None:
             elapsed = max(0, round((timing.line_done_t - timing.request_t) * 1000))
-        await s.emit(
-            "visual.trace",
-            phase="blocked" if reason else "proposed",
+        fields.update(
             seq=frame.seq,
             cmd_id=cmd_id or "skip_" + uuid.uuid4().hex,
             verb=cmd.verb,
             source=self.trace_source,
             ms=elapsed,
-            **fields,
         )
+        await s.emit("visual.trace", phase="blocked" if reason else "proposed", **fields)
+        return fields if debug and not reason else None
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         request = self.element_request
@@ -742,7 +762,7 @@ class SessionExecutor(Brain):
             target(cmd, frame) if self.counts_as_action(cmd) and cmd.verb != "copy" and s.mode != "guide" else None
         )
         cmd_id = s.cmd_id
-        await self._trace(cmd, timing, frame, cmd_id=cmd_id)
+        proposal = await self._trace(cmd, timing, frame, cmd_id=cmd_id)
         if preview:
             await s.emit("computer.safety.started", cmd_id=cmd_id, target=preview, frame_seq=frame.seq)
         else:
@@ -810,6 +830,7 @@ class SessionExecutor(Brain):
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif self.counts_as_action(cmd):
+            self._pending_trace = proposal
             self._recoveries = 0
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
@@ -893,6 +914,9 @@ class SessionExecutor(Brain):
             self.killswitch.trigger("no fresh screenshot after input")
             return None
         self.execution.observed(frame.seq)
+        proposal, self._pending_trace = self._pending_trace, None
+        if proposal and self._trace_enabled() and os.environ.get("FREEFALL_DESKTOP_DEBUG_EVENTS") == "1":
+            await self.executor.s.emit("visual.trace", phase="observed", after_seq=frame.seq, **proposal)
         return frame
 
     async def _verify_result(self, result: RunResult) -> None:

@@ -122,7 +122,7 @@ jpeg-decoder to display the frames already sent to the brain.
    the local Whisper transcript before pressing **Trimite**. Voice
    uses `parec` and the console's local Whisper installation. Each
    recording is capped at 60 seconds. Audio stays on the computer.
-4. **Debug** shows the JPEG associated with each proposed action,
+4. **Auto** is the default. **Debug** shows the JPEG associated with each proposed action,
    including its pixel coordinates, source and outcome. In **Urmărește**,
    the last row **După acțiune** shows a clean frame after the last input
    of a successful request. For fast shortcuts the client may send one
@@ -130,8 +130,8 @@ jpeg-decoder to display the frames already sent to the brain.
    show an intermediate state while the application is still loading.
    Select an action row to inspect the original image with its overlays.
    Use **Urmărește** to return to the newest frame.
-   **Pas cu pas** asks before each input. **Auto** skips the image
-   history for new commands. All three keep the safety checks and the
+   **Pas cu pas** asks before each input. Switching to **Auto** clears
+   the on-screen history and stops retaining preview images. All three keep the safety checks and the
    chosen action limit. Approval prompts can display the actual text.
    **Arată textul scris** also shows future typed text in history.
    Screenshots can contain sensitive text regardless of that setting.
@@ -158,17 +158,31 @@ The client checks the window identity and shared area before switching.
 The list of identifiers stays local. A visual request can still send
 the shared screen to the chosen provider.
 
-To keep a local debug log, enable **Jurnal comenzi** under **Istoric**
-before authorizing. This option is off by default. It applies to all
-modes until Stop. The file is `$XDG_STATE_HOME/freefall/commands.jsonl`,
-normally `~/.local/state/freefall/commands.jsonl`. A `visual.resolve`
-record includes the original request and the local routing decision.
-For visual tasks a second record includes the text received by the
-brain after shortcut translation, the task ID and the action limit.
-The file is readable only by the owner and rotates at 1 MiB with one
-backup. Stop clears the on-screen history and leaves the log on disk.
-The log excludes screenshots and audio. Filtering of sensitive text is
-best effort. Keep logging off when working with private data.
+To keep a local log, enable **Jurnal comenzi** under **Istoric** before
+authorizing. This option is off by default. It applies to all three modes
+until **Stop**, which leaves existing files on disk. Two owner-only JSONL
+files live under `$XDG_STATE_HOME/freefall` (normally `~/.local/state/freefall`).
+Each rotates with one backup.
+
+- `commands.jsonl` (1 MiB) stores the request text and routing decision.
+  Visual requests also include the task ID, model and action limit.
+  Sensitive text filtering is best effort. Keep logging off for private tasks.
+- `debug.jsonl` (2 MiB) records the mode, engine, capture geometry, frame
+  numbers and timing, proposals, blocked actions and reasons, pointer
+  measurements, approvals, client results and task outcome. It excludes
+  images, audio, key names, titles, prompts and typed text. A full queue
+  or a write error raises a warning and can leave an incomplete trace.
+
+Run `python3 scripts/inspect-desktop-log.py` from the repository root for
+the latest visual request. Add `--task-id N` to select an earlier one.
+Join the files by `session_id` and `task_id`. The client uses `request`
+within a session to group events before Brain assigns a task ID.
+Use `cmd_id` to follow an action from proposal to result. `seq` identifies
+the screenshot used for the decision. `latest_sent_seq` is the latest
+frame sent by the client when it received the trace. `after_seq` identifies
+the observation Brain accepted after input. A newer frame can still show
+the same content. Pointer targets and cursor readings use global desktop
+coordinates. Trace coordinates are pixels within the captured JPEG.
 
 For a sequence of tabs in a web app, choose a limit that covers the
 requested clicks, including any navigation. In **Freefall nativ**, Brain plans one action
@@ -193,8 +207,8 @@ a return to the start and a button release.
 Select a mouse action in **Istoric** to replay the trajectory in the
 preview. The green line shows the positions sent to the input backend,
 green points are observations from KDE, and red marks the final target.
-Replaying the preview posts no input. Debug and step modes also print
-the frame, target, measured positions and input outcome to the terminal.
+Replaying the preview posts no input. Cursor measurements can be absent
+when the desktop does not report the position.
 After repeated duplicate proposals the final retry only checks the visual
 outcome. It cannot issue another click.
 
