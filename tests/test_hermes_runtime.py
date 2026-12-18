@@ -11,7 +11,7 @@ import pytest
 from freefall.server import hermes_runtime as worker
 
 
-@pytest.mark.parametrize("extra", [None, "click 20 20", 'type "text"'])
+@pytest.mark.parametrize("extra", [None, "click 20 20", 'type "text"', "click 10 20"])
 def test_desktop_tool_and_screen_history(monkeypatch, extra):
     registry = Mock()
     registry.get_definitions.return_value = [{"function": {"name": "freefall"}}]
@@ -33,12 +33,15 @@ def test_desktop_tool_and_screen_history(monkeypatch, extra):
             assert self.valid_tool_names == {"freefall"}
             messages = [{"role": "user", "content": content}]
 
-            def tool(name, **args):
+            def tool(name, state="visible", goal="requested change", **args):
                 calls = [SimpleNamespace(function=SimpleNamespace(name=name))]
+                args.update(state=state, goal=goal)
                 self._execute_tool_calls(SimpleNamespace(tool_calls=calls, args=args), messages, "task")
 
             with pytest.raises(ValueError):
                 tool("terminal", command="pwd")
+            tool("freefall", line="click 10 20", state=" ")
+            tool("freefall", line="click 10 20", goal=None)
             tool("freefall", line='- type "text"')
             tool("freefall", line='type "text"', focused="true")
             tool("freefall", line="click 10 20\nclick 30 40")
@@ -53,6 +56,10 @@ def test_desktop_tool_and_screen_history(monkeypatch, extra):
             assert messages[-1]["content"][-1]["image_url"]["url"].endswith(",typed")
             if extra:
                 tool("freefall", line=extra)
+                if extra == "click 10 20":
+                    assert messages[-1]["content"][-1]["image_url"]["url"].endswith(",updated")
+                    assert str(messages).count("data:image/") == 1
+                    assert "task" in messages[0]["content"]
             return {"completed": True, "final_response": "OK"}
 
         def close(self):
@@ -66,18 +73,29 @@ def test_desktop_tool_and_screen_history(monkeypatch, extra):
         dict(image="typed", remaining=0),
     ]
     replies = [dict(type="result", status="ok", message="ok", seq=i, **frame, **r) for i, r in enumerate(results, 1)]
+    retry = extra == "click 10 20"
+    if retry:
+        replies[-1]["remaining"] = 1
+        replies.append(
+            dict(type="result", status="blocked", message="duplicate", seq=4, remaining=1, image="updated", **frame)
+        )
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(map(json.dumps, replies))))
-    request = dict(type="run", task="task", model="qwen3-vl:8b-instruct", image="initial", seq=0, limit=2, **frame)
+    request = dict(
+        type="run", task="task", model="qwen3-vl:8b-instruct", image="initial", seq=0, limit=3 if retry else 2, **frame
+    )
     if extra:
         with pytest.raises(worker._Blocked):
             worker._run(request, send)
     else:
         assert worker._run(request, send) == "OK"
-    assert send.call_args_list == [
+    expected = [
         call(type="action", line="inspect 10 20 30 40"),
         call(type="action", line="click 10 20"),
         call(type="action", line='type "text"'),
     ]
+    if retry:
+        expected.append(call(type="action", line=extra))
+    assert send.call_args_list == expected
     close.assert_called_once_with()
 
 

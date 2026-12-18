@@ -8,6 +8,7 @@ from ..brain.loop import RunResult
 from ..clock import ActionTiming
 from ..commands import GRID, Command, grid_to_frame, parse_line
 from ..tasks.execution import Execution
+from .conditional import ConditionalInput
 from .dispatch import SessionExecutor
 from .hermes_transport import ToolBlocked, observation
 
@@ -21,6 +22,8 @@ class AgentSessionBrain(SessionExecutor):
         super().__init__(*args, **kwargs)
         self.agent = agent
         self.executor.focus_current = self._focus_current
+        self._after_input = None
+        self._previous_click = None
         self._blocked = False
         self._turns = 0
 
@@ -38,6 +41,11 @@ class AgentSessionBrain(SessionExecutor):
             raise _Stopped
 
     def _focus_current(self, frame):
+        # A refresh after a blocked retry or 'observe' must not establish
+        # a new focus baseline for the last acknowledged gesture.
+        if self._after_input is not None:
+            frame = self._after_input
+            self._check(frame)
         latest = self.ring.newest()
         self._check(latest)
         if focus := self.client_focus():
@@ -88,6 +96,9 @@ class AgentSessionBrain(SessionExecutor):
 
     def _block(self, message):
         self._blocked = True
+        # A refusal has no post-input observation. The desktop may have
+        # changed while the model was deciding, so use the latest safe view.
+        self._frame = self.ring.newest()
         return self._result("blocked", message)
 
     async def _action(self, line):
@@ -132,6 +143,12 @@ class AgentSessionBrain(SessionExecutor):
         if timing.extra.get("error") or timing.extra.get("verdict") == "deny":
             raise _Stopped
         if timing.extra.get("skipped") or timing.extra.get("repeat_skipped"):
+            if self._visual_skip == "duplicate action blocked":
+                return self._block(
+                    "The preceding input already ran once. This duplicate was NOT sent. "
+                    "Do not repeat it or try nearby points. Check the current state and "
+                    "continue only with a different outstanding step."
+                )
             return self._block(self._visual_skip or "Input skipped. Check the latest screen.")
         if self._last_mutating_cmd is not cmd or self.executor.s.sent_cmd_id != timing.extra.get("cmd_id"):
             raise _Stopped
@@ -139,13 +156,19 @@ class AgentSessionBrain(SessionExecutor):
         self.last_visual = cmd.verb, cmd.args
         self._frame = await self._observe_action(require_capture_time=True)
         self._check(self._frame)
+        self._after_input = self._frame
+        restored = self._previous_click is not None and self._previous_click.restored(self._frame)
+        self._previous_click = None
+        if cmd.verb == "click":
+            self._previous_click = ConditionalInput.planned(frame, cmd)
+            self._previous_click.observe(self._frame)
         self._blocked = False
         if cmd.verb == "type":
             self._typing_pending = False
         self.visual_log(
             f"Hermes Agent · {self.visual_count}/{self.cfg.visual_limit} {cmd.verb} · frame #{self._frame.seq}"
         )
-        return self._result("ok", "Input acknowledged. Check its effect on the new screenshot.")
+        return self._result("ok", "Input acknowledged. Check its effect on the new screenshot.", restored=restored)
 
     async def _run(self, task):
         self.task = task

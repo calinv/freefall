@@ -6,6 +6,12 @@
 
 > Recenziile istorice care menționează planificarea sau revizuirea pașilor prin Hermes descriu prototipul retras. Rezultatele respective nu evaluează [Hermes Agent](planning.md).
 
+## Capturile din Brain și deciziile Hermes după o acțiune
+
+Am reprodus retrimiterea aceleiași imagini după blocarea unui clic repetat. Brain oferă acum cea mai recentă captură disponibilă și păstrează separat imaginea folosită pentru verificarea focusului. Am verificat că o repetare blocată nu consumă buget și că simpla actualizare a capturii nu permite tastarea într-un câmp schimbat.
+
+Au trecut 178 de teste de regresie și șase probe Hermes cu Qwen3-VL 8B local. În interfețele simulate cu un singur control de pornire și pauză, modelul a executat două clicuri la reluare automată și trei când reluarea cerea intervenție. Probele suplimentare cu două controale sincronizate au arătat că modelul poate sări primul pas sau anunța succesul prea devreme. Rămâne necesară verificarea în aplicația reală.
+
 ## Trasabilitatea acțiunilor în Brain și în clientul Linux
 
 Am verificat cum se leagă propunerea din Brain de poziția cursorului, rezultatul execuției și prima observație acceptată după acțiune. Ultimul cadru trimis de client la primirea propunerii poate fi mai nou decât cel folosit pentru decizie. Diferența singură nu dovedește că agentul a folosit o imagine depășită.

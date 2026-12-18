@@ -81,6 +81,66 @@ def test_agent_owns_first_action_and_sees_each_new_frame(agent, over_limit):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("final_color,restored", [("white", True), ("red", False), ("blue", False)])
+def test_agent_reports_restored_click_area_without_changing_the_action_budget(agent, final_color, restored):
+    results = []
+
+    async def execute(*, action, **kwargs):
+        results.append(await action(CLICK))
+        results.append(await action("click 250 500"))
+        return "Checked"
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, _):
+            await send(ws, "input.text.append", text="Perform both actions", visual_action_limit=4)
+            await browser_step(ws, WIRE_CLICK, 0)
+            (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+            await ack(ws, cmd)
+            await frame(ws, 19, 2.5, final_color, captured=2.5)
+            await until(ws, "task.updated", state="done")
+            assert [(r["restored"], r["remaining"]) for r in results] == [(False, 3), (restored, 2)]
+
+    asyncio.run(run())
+
+
+def test_blocked_duplicate_click_returns_latest_frame_and_stops(agent):
+    received = asyncio.Event()
+    retry = asyncio.Event()
+    results = []
+
+    async def execute(*, action, **kwargs):
+        results.append(await action(CLICK))
+        received.set()
+        await retry.wait()
+        results.append(await action(CLICK))
+        return "Complete"
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, session):
+            await send(ws, "input.text.append", text="Click the button", visual_action_limit=2)
+            await browser_step(ws, WIRE_CLICK, 0)
+            await asyncio.wait_for(received.wait(), 2)
+            first_id = session.sent_cmd_id
+            await frame(ws, 19, 2.0, "blue", captured=2.0)
+            assert await session.ring.wait_for(lambda f: f.seq == 19, timeout=1)
+            retry.set()
+            await until(ws, "error", code="unverified")
+            await until(ws, "task.updated", state="stopped")
+            assert session.sent_cmd_id == first_id
+            assert [(r["status"], r["remaining"], r["seq"]) for r in results] == [
+                ("ok", 1, 18),
+                ("blocked", 1, 19),
+            ]
+            assert results[0]["image"] != results[1]["image"] == session.ring.newest().b64()
+            assert "already" in results[1]["message"].lower()
+
+    asyncio.run(run())
+
+
 async def _click(*, action, **kwargs):
     await action(CLICK)
     return "Button pressed"
@@ -207,7 +267,8 @@ def test_agent_requires_local_profile_and_explicit_budget(agent, provider, field
     asyncio.run(run())
 
 
-def test_agent_waits_for_capture_timestamp_and_rejects_changed_field(agent):
+@pytest.mark.parametrize("refresh", [None, "observe", CLICK])
+def test_agent_waits_for_capture_timestamp_and_rejects_changed_field(agent, refresh):
     received = asyncio.Event()
     proceed = asyncio.Event()
     results = []
@@ -216,6 +277,8 @@ def test_agent_waits_for_capture_timestamp_and_rejects_changed_field(agent):
         results.append(await action(CLICK))
         received.set()
         await proceed.wait()
+        if refresh:
+            results.append(await action(refresh))
         await action('type "private"')
         return "Done"
 
@@ -235,6 +298,8 @@ def test_agent_waits_for_capture_timestamp_and_rejects_changed_field(agent):
             assert await session.ring.wait_for(lambda f: f.seq == 20, timeout=1)
             proceed.set()
             await until(ws, "task.updated", state="stopped")
+            if refresh:
+                assert results[1]["seq"] == 20
             assert [verb for _, verb, _ in session.acted] == ["click"]
 
     asyncio.run(run())

@@ -140,7 +140,68 @@ def test_hermes_agent_follows_new_button_in_one_task(monkeypatch, local_model):
     _agent_clicks(monkeypatch, local_model, screens, [(prompt, buttons)])
 
 
-def _agent_clicks(monkeypatch, local_model, screens, requests):
+@pytest.mark.parametrize("auto_resume", [True, False])
+def test_hermes_agent_checks_next_item_state(monkeypatch, local_model, auto_resume):
+    """Same request, but only one of the two transitions needs a third click."""
+    toggle = (160, 280, 440, 370)
+    advance = (520, 280, 800, 370)
+    font = ImageFont.truetype("DejaVuSans.ttf", 32)
+    screens = []
+    stages = [(1, True), (1, False), (2, auto_resume)]
+    targets = [toggle, advance]
+    if not auto_resume:
+        stages.append((2, True))
+        targets.append(toggle)
+    for item, running in stages:
+        image = Image.new("RGB", (960, 480), "white")
+        draw = ImageDraw.Draw(image)
+        draw.text((480, 100), f"Element curent: {item}", font=font, fill="black", anchor="mm")
+        status = "În execuție" if running else "În pauză"
+        draw.text((480, 180), f"Stare: {status}", font=font, fill="black", anchor="mm")
+        for box, label in [(toggle, "Pauză" if running else "Reia"), (advance, "Următorul")]:
+            draw.rounded_rectangle(box, 12, fill="#235cce")
+            left, top, right, bottom = box
+            draw.text(((left + right) // 2, (top + bottom) // 2), label, font=font, fill="white", anchor="mm")
+        buf = io.BytesIO()
+        image.save(buf, "JPEG")
+        screens.append(buf.getvalue())
+    prompt = (
+        "Dacă elementul curent este în execuție, pune-l pe pauză. Apoi treci la următorul element și reia execuția."
+    )
+    _agent_clicks(monkeypatch, local_model, screens, [(prompt, targets)], limit=6)
+
+
+@pytest.mark.parametrize("auto_resume", [True, False])
+def test_hermes_agent_reads_icon_only_controls(monkeypatch, local_model, auto_resume):
+    """No labels or status text on the controls. Both variants use the same request."""
+    font = ImageFont.truetype("DejaVuSans.ttf", 30)
+    screens = []
+    for item, running in [(1, True), (1, False), (2, auto_resume)] + ([] if auto_resume else [(2, True)]):
+        image = Image.new("RGB", (960, 540), "#202022")
+        draw = ImageDraw.Draw(image)
+        draw.text((480, 200), f"Piesa {item}", font=font, fill="white", anchor="mm")
+        draw.rectangle((0, 430, 959, 539), fill="#101011")
+        draw.ellipse((455, 445, 505, 495), fill="white")
+        if running:
+            for x in (470, 484):
+                draw.rectangle((x, 459, x + 6, 481), fill="black")
+        else:
+            draw.polygon([(473, 458), (473, 482), (492, 470)], fill="black")
+        for s in (-1, 1):
+            x = 480 + s * 70
+            draw.polygon([(x - 9 * s, 460), (x - 9 * s, 480), (x + 6 * s, 470)], fill="white")
+            draw.rectangle((x + 9 * s - 2, 460, x + 9 * s + 2, 480), fill="white")
+        buf = io.BytesIO()
+        image.save(buf, "JPEG")
+        screens.append(buf.getvalue())
+    task = "Dacă se redă muzică, pune-o pe pauză, pe urma schimba piesa la urmatoarea si porneste redarea."
+    toggle = (455, 445, 505, 495)
+    advance = (532, 452, 568, 488)
+    targets = [toggle, advance] if auto_resume else [toggle, advance, toggle]
+    _agent_clicks(monkeypatch, local_model, screens, [(task, targets)], limit=6)
+
+
+def _agent_clicks(monkeypatch, local_model, screens, requests, *, limit=2):
     from test_server import Config, until
 
     if local_model != "qwen3-vl:8b-instruct":
@@ -179,7 +240,7 @@ def _agent_clicks(monkeypatch, local_model, screens, requests):
                         ws,
                         "input.text.append",
                         text=prompt,
-                        visual_action_limit=2,
+                        visual_action_limit=limit,
                     )
                     async with asyncio.timeout(90):
                         while True:
