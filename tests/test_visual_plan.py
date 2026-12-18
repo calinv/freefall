@@ -8,6 +8,7 @@ import pytest
 from brain_host import as_brain_host
 from freefall.providers.fake import FakeProvider
 from freefall.server.visual_plan import VisualPlan
+from freefall.tasks.execution import StepResult
 from test_interactive_agent import VISUAL, browser_step
 from test_server import ack, client, send, until
 
@@ -57,14 +58,19 @@ def test_progress_is_per_milestone_and_final_requires_ack(visual):
             await send(ws, "input.text.append", text=TASK, visual_action_limit=2)
             assert (await until(ws, "visual.plan")) == {"steps": [], "completed": 0}
             assert (await until(ws, "visual.plan")) == {"steps": STEPS, "completed": 0}
+            execution = session.planning.execution
             await browser_step(ws, "click 24 24", 0)
             await until(ws, "visual.plan", completed=1)
+            assert execution.remaining == 1
+            assert execution.current == STEPS[1]
             await browser_step(ws, "click 55 24", 1)
             (done,) = (await until(ws, "computer.commands"))["cmds"]
             assert done["line"] == 'done "2: active tab 6"'
             await ack(ws, done)
             await until(ws, "visual.plan", completed=2)
             await until(ws, "task.updated", state="done")
+            assert execution.results == (StepResult(1, "model"), StepResult(1, "model"))
+            assert execution.objective == TASK and execution.remaining == 0
             assert len(visual.calls) == 6
             for index, call in enumerate(visual.calls):
                 system, context = call["messages"]

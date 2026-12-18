@@ -19,11 +19,12 @@ from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..tasks.execution import EvidenceSource, Execution
 from ..tasks.routines import Recording
 from ..capture.ring import shows_after
 from .interactive import BrowserNavigation, ElementRequest
 from .media_button import locate_media_button
-from .visual_plan import VisualPlan, planner_model, request_plan
+from .visual_plan import accepts_evidence, milestone_hint, planner_model, request_plan
 
 
 def target(cmd, frame):
@@ -418,13 +419,12 @@ def client_to_session(at, frame):
 
 
 class SessionBrain(Brain):
-    visual_plan: VisualPlan | None = None
+    execution: Execution | None = None
     evidence_only = False
     element_request: ElementRequest | None = None
     visual_browser = False
     navigation: BrowserNavigation | None = None
     visual_idle_turns = 0
-    visual_count = 0
     last_visual = None
     pause_only = False
     hover_only = False
@@ -440,6 +440,10 @@ class SessionBrain(Brain):
             self.executor.counts_as_action = self.counts_as_action
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
+
+    @property
+    def visual_count(self):
+        return self.execution.actions if self.execution else 0
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -652,26 +656,25 @@ class SessionBrain(Brain):
             if self.cfg.visual_limit is not None:
                 # Even a trailing done must wait for the next screenshot.
                 self._discard_tail = True
-            if cmd.verb == "done" and self.visual_plan:
+            run = self.execution
+            if cmd.verb == "done" and run and run.milestones:
                 # Intermediate acknowledgements never reach the client as task completion.
-                accepted = self.visual_plan.accepts(cmd.args["text"]) and not self._stopping()
-                if not accepted or not self.visual_plan.last:
+                accepted = accepts_evidence(run, cmd.args["text"]) and not self._stopping()
+                if not accepted or not run.last:
                     if assessment:
                         assessment.cancel()
                     self._not_run(cmd)
                     timing.extra["skipped"] = True
                     if accepted:
                         self.evidence_only = False
-                        self.visual_plan.completed += 1
+                        run.complete_step("model")
                         await self._publish_plan()
                     else:
                         self.evidence_only = True
                         self._visual_skip = "missing milestone evidence"
                         self.feedback.append("No input ran. Include the current number and visible evidence in done.")
                     return
-            exhausted = self.counts_as_action(cmd) and (
-                request.actions >= request.limit if request else self.visual_count >= self.cfg.visual_limit
-            )
+            exhausted = self.counts_as_action(cmd) and (run is None or run.remaining == 0)
             # A "done" after this turn's action still has a pending observation.
             # A "done" alone cannot establish a missing result.
             premature = (
@@ -868,23 +871,24 @@ class SessionBrain(Brain):
         self.trace_source = "keyboard" if prepared else "model"
         if self.navigation and not prepared:
             self.feedback.append(self.navigation.hint(self.visual_count))
-        exhausted = self.cfg.visual_limit is not None and self.visual_count >= self.cfg.visual_limit
-        if self.cfg.visual_limit is not None:
+        run = self.execution
+        exhausted = self.cfg.visual_limit is not None and run is not None and run.remaining == 0
+        if self.cfg.visual_limit is not None and run:
             self.feedback.append(
-                f"Remaining physical actions: {self.cfg.visual_limit - self.visual_count}. "
+                f"Remaining physical actions: {run.remaining}. "
                 "Use done or say for the final response. Neither consumes an action."
             )
-        previous = self.visual_plan.completed if self.visual_plan else 0
-        if self.visual_plan:
-            self.feedback.append(self.visual_plan.hint(self.task, self.review_only or exhausted))
+        previous = run.completed if run else 0
+        if run and run.milestones:
+            self.feedback.append(milestone_hint(run, self.review_only or exhausted))
         result = await super()._turn(
             turn,
             prepared=prepared,
             review=self.review_only or exhausted,
-            milestone=self.visual_plan.steps[previous] if self.visual_plan else None,
+            milestone=run.current if run and run.milestones else None,
         )
         await self.report_updates()
-        if self.visual_plan and self.visual_plan.completed > previous:
+        if run and run.completed > previous:
             self.visual_idle_turns = 0
             return result
         if prepared and (self._stopping() or not self._turn_mutated or not self._last_mutating_cmd):
@@ -917,8 +921,10 @@ class SessionBrain(Brain):
                     self.killswitch.trigger(f"no progress for {self.visual_idle_turns} visual turns ({reason})")
         if not self._turn_mutated or not self._last_mutating_cmd or self._stopping():
             return result
+        if run is None:
+            return result
+        run.record_action(self._seq_at_mutation)
         if self.cfg.visual_limit is not None:
-            self.visual_count += 1
             self.last_visual = self._last_mutating_cmd.verb, self._last_mutating_cmd.args
             frame = await self.ring.wait_for(
                 lambda f: (
@@ -929,6 +935,7 @@ class SessionBrain(Brain):
             if frame is None or self.executor.s.frame_hold(frame) is not None:
                 self.killswitch.trigger("no fresh screenshot after input")
             else:
+                run.observed(frame.seq)
                 self.visual_log(
                     f"visual turn {turn} · {self.visual_count}/{self.cfg.visual_limit} "
                     f"{self._last_mutating_cmd.verb} · frame #{frame.seq}"
@@ -936,7 +943,7 @@ class SessionBrain(Brain):
                 if self.pause_only and self._last_mutating_cmd.verb == "click":
                     await self.verify_pause(frame)
                     return result
-                if self.visual_plan:
+                if run.milestones:
                     self.feedback.append(
                         "One action ran. Inspect the new screenshot for evidence of the current milestone."
                     )
@@ -956,12 +963,12 @@ class SessionBrain(Brain):
                         "If that was the goal, reply done immediately. Follow links only if requested."
                     )
         if request is not None:
-            error = await request.observe(self)
+            error = await request.observe(self, run)
             if error:
                 self.killswitch.trigger(error)
             else:
                 self.feedback.append(
-                    f"Actions completed: {request.actions}/{request.limit}. "
+                    f"Actions completed: {run.actions}/{request.limit}. "
                     f"Observed checks in order: {request.passed}/{len(request.checks)}. "
                     "Continue with the next requested action only, or write done if finished."
                 )
@@ -978,16 +985,16 @@ class SessionBrain(Brain):
                     self._done_summary = f"Observed {request.passed}/{len(request.checks)} requested checks."
                 elif request.limit == 1 and not request.checks:
                     self._done_summary = "One application action acknowledged."
-                elif request.actions == request.limit:
+                elif run.actions == request.limit:
                     self.feedback.append("No actions left. Only reply done if complete, otherwise say what is missing.")
         return result
 
     async def _publish_plan(self):
         if "visual.plan" not in self.executor.s.capabilities:
             return
-        assert self.visual_plan
+        run = self.execution
         await self.executor.s.emit(
-            "visual.plan", steps=list(self.visual_plan.steps), completed=self.visual_plan.completed
+            "visual.plan", steps=list(run.steps) if run else [], completed=run.completed if run else 0
         )
 
     async def run(self, task):
@@ -1039,6 +1046,7 @@ class SessionBrain(Brain):
                     return RunResult(
                         "stopped", summary=f"browser navigation needs {needed} actions and a verification turn"
                     )
+        milestones = ()
         # Leave narrowly constrained, deterministic paths intact. Hermes has
         # no command channel and cannot grant another action budget.
         if (
@@ -1046,10 +1054,10 @@ class SessionBrain(Brain):
             and os.getenv("FREEFALL_HERMES") == "1"
             and not (self.navigation or self.pause_only or self.hover_only)
         ):
-            if "visual.plan" in self.executor.s.capabilities:
-                await self.executor.s.emit("visual.plan", steps=[], completed=0)
+            await self._publish_plan()
             try:
-                self.visual_plan = await request_plan(task, self.cfg.visual_limit, planner_model(self.provider.name))
+                plan = await request_plan(task, self.cfg.visual_limit, planner_model(self.provider.name))
+                milestones = plan.steps
             except Exception:
                 return RunResult(
                     "error",
@@ -1057,11 +1065,12 @@ class SessionBrain(Brain):
                 )
             if self._stopping():
                 return RunResult("stopped", summary="interrupted while planning")
-            await self._publish_plan()
+        limit = self.element_request.limit if self.element_request else self.cfg.visual_limit
+        if limit is not None:
+            self.execution = Execution(task, limit, milestones)
+            if milestones:
+                await self._publish_plan()
         result = await super().run(task)
-        if self.visual_plan and result.status == "done":
-            self.visual_plan.completed += 1
-            await self._publish_plan()
         if self.pause_only and self.visual_count and result.status == "done":
             await self.executor.s.emit("say", text=result.summary)
         await self.report_updates()
@@ -1074,6 +1083,17 @@ class SessionBrain(Brain):
                 await self.executor.s.emit(
                     "say", text=f"Verificări confirmate în aplicație: {request.passed}/{len(request.checks)}."
                 )
+        if self.execution and result.status == "done":
+            source: EvidenceSource = "model"
+            if request and request.checks:
+                source = "accessibility"
+            elif request and request.limit == 1 and self.execution.actions == 1:
+                source = "acknowledgement"
+            elif self.pause_only and self.visual_count:
+                source = "visual"
+            self.execution.complete_step(source)
+            if milestones:
+                await self._publish_plan()
         return result
 
     async def raw(self, lines):

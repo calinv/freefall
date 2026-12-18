@@ -11,6 +11,7 @@ from ..capture.ring import shows_after
 from ..commands import MAX_TYPE_CHARS, Command, quote
 from ..elements import ElementTable
 from ..open_links import instant_link, link_error
+from ..tasks.execution import Execution
 
 OBSERVATION_TIMEOUT = 4.0
 # Check only the user's literal expectations. A model summary, instructions in
@@ -25,7 +26,6 @@ class ElementRequest:
     limit: int
     checks: tuple[str, ...]
     check_ends: tuple[int, ...]
-    actions: int = 0
     passed: int = 0
 
     @classmethod
@@ -77,10 +77,9 @@ class ElementRequest:
                 return True
         return False
 
-    async def observe(self, brain) -> str | None:
+    async def observe(self, brain, run: Execution) -> str | None:
         """Wait for a post-action frame and matching accessibility snapshot. Never repost."""
-        self.actions += 1
-        left = self.limit - self.actions
+        left = run.remaining
         seq = brain._seq_at_mutation
         deadline = asyncio.get_running_loop().time() + OBSERVATION_TIMEOUT
         fresh = False
@@ -95,7 +94,9 @@ class ElementRequest:
             table = await brain.elements.wait_for(seq, frame.width, frame.height)
             if table is None or table.frame_seq != seq or brain.executor.s.frame_hold(frame) is not None:
                 continue
-            fresh = True
+            if not fresh:
+                run.observed(seq)
+                fresh = True
             if not self.checks:
                 return None
             if self.passed == len(self.checks):

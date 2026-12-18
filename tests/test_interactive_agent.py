@@ -8,6 +8,7 @@ from brain_host import as_brain_host
 from freefall.providers.fake import FakeProvider
 from freefall.elements import ElementTable
 from freefall.server.interactive import ElementRequest
+from freefall.tasks.execution import StepResult
 from test_elements import payload
 from test_server import ack, client, send, until
 from test_settle_race import frame
@@ -46,11 +47,12 @@ async def press(ws, seq, number):
 @pytest.mark.parametrize("field", ["title", "value"])
 def test_replans_each_press_from_the_verified_table(planner, field):
     async def run():
-        async with client(**PRIVATE) as (ws, _):
+        async with client(**PRIVATE) as (ws, session):
             await counter(ws, 17, 0)
             task = "Apasă Plus și verifică «Valoare 1», apoi Minus și verifică «Valoare 0»"
             await send(ws, "input.text.append", text=task, element_action_limit=2)
             await ack(ws, await press(ws, 17, 1))
+            execution = session.planning.execution
             # The second press and done in the first response must be discarded.
             await counter(ws, 18, 1, minus=4, field=field)
             await ack(ws, await press(ws, 18, 4))
@@ -59,6 +61,8 @@ def test_replans_each_press_from_the_verified_table(planner, field):
             assert done["line"].startswith("done")
             await ack(ws, done)
             await until(ws, "task.updated", state="done")
+            assert execution.results == (StepResult(2, "accessibility"),)
+            assert execution.remaining == 0
             assert len(planner.calls) == 2
             context = planner.calls[1]["messages"][1].content
             assert '#4 button "Minus"' in context and "Valoare 1" in context
@@ -204,12 +208,15 @@ def test_visual_does_not_run_tail_or_duplicate_from_next_plan(planner):
             await send(ws, "input.text.append", text="Apasă butonul albastru", visual_action_limit=3)
             (click,) = (await until(ws, "computer.commands"))["cmds"]
             assert click["line"] == "click 24 24" and click["mode"] == "drive"
+            execution = session.planning.execution
             await ack(ws, click)
             await frame(ws, 18, 1.5, "red", captured=1.5)
             (done,) = (await until(ws, "computer.commands"))["cmds"]
             assert done["line"].startswith("done")
             await ack(ws, done)
             await until(ws, "task.updated", state="done")
+            assert execution.results == (StepResult(1, "model"),)
+            assert execution.remaining == 2
             assert len(planner.calls) == 3
 
     asyncio.run(run())
