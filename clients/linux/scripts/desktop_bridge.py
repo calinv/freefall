@@ -242,6 +242,10 @@ def dispatch(request, stream, *, system=None):
         space.focus(win)
     elif not space.active or space.active.key != win.key:
         raise RuntimeError("Fereastra selectată nu mai este în prim-plan.")
+    elif request.get("verify") is True:
+        # Keep the latest title local, tied to the selected process and window.
+        params = {"points": request["points"]} if "points" in request else {}
+        return dict(space.geometry(win, **params), title=win.title)
     elif "points" in request:
         if geometry:
             return space.geometry(win, points=request["points"])

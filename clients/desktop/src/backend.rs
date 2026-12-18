@@ -3,6 +3,7 @@ use crate::{
     pointer,
     screens::{Region, Selection},
     timeline::{Step, typed},
+    verification::{Evidence, Query},
 };
 use eframe::egui;
 use freefall_client_core::{
@@ -58,6 +59,7 @@ pub struct Task {
     pub mode: RunMode,
     pub reveal: bool,
     pub hide: bool,
+    pub expected: Option<String>,
 }
 #[derive(PartialEq)]
 pub enum Kind {
@@ -100,6 +102,7 @@ pub enum Event {
     Plan(Plan),
     Ask(Question),
     Ready(bool),
+    Verified(String),
     Switched(Value),
     Frame(u32, Vec<u8>),
     Trace(Step),
@@ -256,6 +259,7 @@ impl Session {
                 desktop,
                 window_region: Rc::default(),
                 task: Rc::default(),
+                evidence: Rc::default(),
             };
             let result = worker.run(provider, requests, limit, log_commands);
             let stop = ctl.stopped();
@@ -288,6 +292,7 @@ struct Worker {
     ctl: Arc<Control>,
     monitor: Rc<RefCell<UserMonitor>>,
     task: Rc<RefCell<Task>>,
+    evidence: Rc<RefCell<Evidence>>,
     selection: Selection,
     desktop: String,
     window_region: Rc<RefCell<Option<Region>>>,
@@ -326,7 +331,8 @@ impl Worker {
                 Ok(true) if !self.ctl.stopped() && Instant::now() < until => {
                     if action {
                         let t = self.task.borrow();
-                        if bridge(json!({"op":"focus","window":t.window})).is_err() {
+                        if let Err(error) = self.focus(&t.window, "", true) {
+                            self.out.emit(Event::Blocked(error));
                             return false;
                         }
                         thread::sleep(Duration::from_millis(140));
@@ -342,23 +348,30 @@ impl Worker {
 
     // Check the output *before* raising a named window, then use its
     // post-activation geometry for all input checks in this request.
-    fn activate(&self, window: &Value, text: &str) -> Result<Value, String> {
+    fn focus(&self, window: &Value, text: &str, restore: bool) -> Result<Value, String> {
         self.selection.check_layout()?;
         if window["desktop"] != self.desktop {
             return Err("Spațiul de lucru s-a schimbat. Oprește partajarea și alege din nou.".into());
         }
         let position = bridge(json!({"op":"window_region","window":window,"pid":std::process::id()}))?;
-        self.selection.check_window(&position)?;
+        let before = self.selection.check_window(&position)?;
+        if restore && Some(before) != *self.window_region.borrow() {
+            return Err("Poziția ferestrei s-a schimbat în timpul confirmării.".into());
+        }
         if self.ctl.stopped() {
             return Err("Sesiune oprită.".into());
         }
         let result = bridge(json!({"op":"focus","window":window,"text":text,"geometry":true}))?;
-        *self.window_region.borrow_mut() = Some(self.selection.check_window(&result)?);
+        let after = self.selection.check_window(&result)?;
+        if restore && before != after {
+            return Err("Fereastra s-a mutat la reactivare.".into());
+        }
+        *self.window_region.borrow_mut() = Some(after);
         Ok(result)
     }
 
     fn check(&self, task: &Task, points: Option<&[pointer::Point]>) -> Result<Value, String> {
-        let mut req = json!({"op":"check","window":task.window,"geometry":true});
+        let mut req = json!({"op":"check","window":task.window,"geometry":true,"verify":task.expected.is_some()});
         if let Some(p) = points {
             req["points"] = json!(p);
         }
@@ -370,9 +383,64 @@ impl Worker {
         Ok(reply)
     }
 
+    fn observe_text(
+        &self,
+        task: &Task,
+        expected: &str,
+        capture: impl FnOnce() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        self.selection.check_layout()?;
+        let region = self
+            .window_region
+            .borrow()
+            .ok_or("Fereastra nu mai este disponibilă.")?;
+        let validate = |point: Option<pointer::Point>| -> Result<String, String> {
+            if self.ctl.stopped() {
+                return Err("Verificare oprită.".into());
+            }
+            let reply = self.check(task, point.as_ref().map(std::slice::from_ref))?;
+            reply["title"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| "Titlul ferestrei lipsește.".into())
+        };
+        let title = validate(None)?;
+        let q = Query {
+            pid: serde_json::from_value(task.window["pid"].clone()).map_err(|_| "PID invalid.")?,
+            start: task.window["start"].as_u64().ok_or("Proces invalid.")?,
+            title,
+            window: region,
+            shared: self.selection.region(),
+            expected: expected.to_owned(),
+        };
+        capture()?;
+        let point = q.locate(|| self.ctl.stopped())?;
+        if validate(point)? != q.title {
+            return Err("Titlul ferestrei s-a schimbat în timpul verificării.".into());
+        }
+        self.selection.check_layout()?;
+        Ok(point.is_some())
+    }
+
+    fn verify_result(&self, c: &mut Client<WsTransport>, task: &Task, expected: &str) -> Result<String, String> {
+        if !self.evidence.borrow().ready() {
+            return Err("Verificare neconcludentă. Lipsește o acțiune confirmată.".into());
+        }
+        let found = self.observe_text(task, expected, || {
+            if c.capture_once()? {
+                Ok(())
+            } else {
+                Err("Lipsește captura de după acțiune.".into())
+            }
+        })?;
+        self.evidence.borrow().confirm(found)
+    }
+
     fn observe(&self, c: &mut Client<WsTransport>) {
         let w = self.clone();
         c.visual_frame = Some(Box::new(move |seq, bytes| {
+            w.evidence.borrow_mut().frame = seq;
             if w.task.borrow().mode != RunMode::Auto {
                 w.out.emit(Event::Frame(seq, bytes.to_owned()))
             }
@@ -464,7 +532,10 @@ impl Worker {
             result
         }));
         let out = self.out.clone();
+        let evidence = self.evidence.clone();
         c.visual_result = Some(Box::new(move |cmd, result| {
+            let via = result.observed.as_ref().and_then(|v| v["via"].as_str());
+            evidence.borrow_mut().record(result.ok, via);
             out.emit(Event::Result(cmd.cmd_id.clone(), result.ok))
         }));
     }
@@ -538,9 +609,17 @@ impl Worker {
                     self.observe(c);
                     first = false
                 } else {
+                    let task = self.task.borrow();
+                    if !failed && let Some(expected) = &task.expected {
+                        match self.verify_result(c, &task, expected) {
+                            Ok(message) => self.out.emit(Event::Verified(message)),
+                            Err(error) => self.out.emit(Event::Blocked(error)),
+                        }
+                    }
                     self.out.foreground()
                 }
                 *self.task.borrow_mut() = Task::default();
+                *self.evidence.borrow_mut() = Evidence::default();
                 self.ctl.pause.store(false, SeqCst);
                 self.out.emit(Event::Ready(failed));
                 loop {
@@ -553,7 +632,7 @@ impl Worker {
                             let _ = reply.send(c.resolve_visual(&query));
                         }
                         Ok(Request::Switch(window)) => {
-                            match self.activate(&window, "") {
+                            match self.focus(&window, "", false) {
                                 Ok(_) => self.out.emit(Event::Switched(window)),
                                 Err(e) => {
                                     self.out.emit(Event::Status(e));
@@ -563,7 +642,7 @@ impl Worker {
                             continue;
                         }
                         Ok(Request::Visual(t)) => {
-                            let result = match self.activate(&t.window, &t.text) {
+                            let result = match self.focus(&t.window, &t.text, false) {
                                 Ok(value) => value,
                                 Err(e) => {
                                     self.out.foreground();
@@ -572,8 +651,22 @@ impl Worker {
                                     continue;
                                 }
                             };
-                            *self.task.borrow_mut() = t;
                             thread::sleep(Duration::from_millis(175));
+                            if let Some(expected) = &t.expected {
+                                let error = match self.observe_text(&t, expected, || Ok(())) {
+                                    Ok(false) => None,
+                                    Ok(true) => Some("Textul este deja prezent în fereastra aleasă.".to_owned()),
+                                    Err(error) => Some(error),
+                                };
+                                if let Some(error) = error {
+                                    self.out.foreground();
+                                    self.out
+                                        .emit(Event::Blocked(format!("{error} Nu am trimis input în aplicație.")));
+                                    self.out.emit(Event::Ready(true));
+                                    continue;
+                                }
+                            }
+                            *self.task.borrow_mut() = t;
                             if result["browser"] == true {
                                 c.mark_next_visual_browser()
                             }

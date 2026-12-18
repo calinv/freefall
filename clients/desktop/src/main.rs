@@ -11,10 +11,15 @@ mod pointer;
 mod screens;
 #[cfg(target_os = "linux")]
 mod timeline;
+#[cfg(target_os = "linux")]
+mod verification;
 
 #[cfg(target_os = "linux")]
 fn main() -> eframe::Result<()> {
     use eframe::egui;
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(verification::ARG)) {
+        std::process::exit(if verification::read_once().is_ok() { 0 } else { 1 });
+    }
     // The integer downsampler otherwise reduces a 2048px screen by half
     // and a 3968px dual-screen desktop by a factor of three.
     freefall_linux::pixels::set_frame_width(2048);

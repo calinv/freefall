@@ -122,3 +122,16 @@ def test_invalid_discovery_does_not_grant_control(names):
     system.request = Mock(return_value={"operations": names})
     with pytest.raises(RuntimeError):
         system.operations()
+
+
+def test_accessibility_check_takes_live_title_and_rechecks_focus_and_point(system):
+    win = system.dispatch("list")["windows"][0] | {"title": "stale"}
+    system.active = "target"
+    reply = system.dispatch("check", window=win, verify=True)
+    assert reply == {"title": "Document", "region": [-100, 0, 100, 80]}
+    system.dispatch("check", window=win, verify=True, points=[[-50, 40]])
+    assert system.calls[-1] == "check_points"
+    system.active = "other"
+    with pytest.raises(RuntimeError, match="prim-plan"):
+        system.dispatch("check", window=win, verify=True)
+    assert system.calls[-1] == "list"

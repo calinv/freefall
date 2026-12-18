@@ -248,6 +248,8 @@ pub struct App {
     control: String,
     escape: Option<Instant>,
     input: String,
+    expected: Option<String>,
+    verified: bool,
     query: String,
     message: String,
     warning: bool,
@@ -338,6 +340,7 @@ impl App {
             .window()
             .is_some_and(|w| !self.windows.iter().any(|a| matches(a, w)))
         {
+            self.expected = None;
             self.target = Target::Missing;
             self.status("Fereastra aleasă s-a închis. Alege din nou.", true);
         } else if self.warning {
@@ -352,6 +355,7 @@ impl App {
         if !self.can_control() {
             return;
         }
+        self.expected = None;
         self.target = target;
         if self.session.is_none() {
             if self.hermes {
@@ -394,6 +398,7 @@ impl App {
     fn clear(&mut self) {
         self.texture = None;
         self.timeline = Timeline::default();
+        self.expected = None;
         self.target = Target::Missing;
         self.running = false;
         self.ready = false;
@@ -430,6 +435,7 @@ impl App {
                 && session.tasks.send(Request::Switch(window)).is_ok()
             {
                 self.running = true;
+                self.verified = false;
                 self.blocked = false;
                 self.status("Schimb fereastra…", false);
             }
@@ -549,8 +555,14 @@ impl App {
                         self.target = Target::Window(win);
                     }
                 }
+                Event::Verified(message) => {
+                    if !self.blocked {
+                        self.verified = true;
+                        self.status(message, false);
+                    }
+                }
                 Event::Ready(failed) => {
-                    if self.running && !self.warning && !self.message.starts_with("say: ") {
+                    if self.running && !self.verified && !self.warning && !self.message.starts_with("say: ") {
                         self.status(
                             if failed {
                                 "Cererea s-a oprit"
@@ -631,6 +643,17 @@ impl App {
             return;
         }
         self.plan = None;
+        let verifying = self.expected.is_some();
+        if let Some(expected) = &self.expected
+            && (!self.ready
+                || self.target.window().is_none()
+                || expected.trim().is_empty()
+                || expected.chars().count() > 160
+                || expected.chars().any(char::is_control))
+        {
+            self.status("Alege o fereastră și scrie textul așteptat (1–160 de caractere).", true);
+            return;
+        }
         let pid = std::process::id();
         let region = self.screens.get(self.screen).map(Selection::region);
         let desktop = self.desktop.clone();
@@ -668,6 +691,9 @@ impl App {
                 Some(intent) => intent,
                 None => bridge(request.clone())?,
             };
+            if verifying && intent["action"] != "task" {
+                return Err("Verificarea AT-SPI necesită o comandă în fereastra selectată.".into());
+            }
             let next = intent["action"] == "next";
             if next || (front && intent["action"] == "task") {
                 let mut top = bridge(json!({"op":"top","desktop":desktop,"region":region,"pid":pid,"next":next}))?;
@@ -707,9 +733,11 @@ impl App {
                 mode: self.mode,
                 reveal: self.reveal,
                 hide: !self.visible,
+                expected: self.expected.take(),
             };
             if session.tasks.send(Request::Visual(task)).is_ok() {
                 self.running = true;
+                self.verified = false;
                 self.blocked = false;
                 self.timeline.begin();
                 self.zoom = false;
@@ -1306,6 +1334,24 @@ impl App {
                 }
             });
         });
+        ui.add_enabled_ui(active && self.ready && self.target.window().is_some(), |ui| {
+            ui.horizontal(|ui| {
+                let mut verify = self.expected.is_some();
+                if ui.checkbox(&mut verify, "Verifică text nou prin AT-SPI").changed() {
+                    self.expected = verify.then(String::new);
+                }
+                if let Some(expected) = &mut self.expected {
+                    ui.add(
+                        TextEdit::singleline(expected)
+                            .hint_text("Text exact după comandă")
+                            .char_limit(160),
+                    );
+                    caption(ui, "Permit citirea locală a ferestrei pentru această comandă.");
+                } else {
+                    caption(ui, "Opțional · selectează o fereastră pentru verificare locală.");
+                }
+            });
+        });
         ui.spacing_mut().interact_size.y = 22.;
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding = vec2(6., 2.);
@@ -1450,7 +1496,7 @@ impl eframe::App for App {
             .frame(panel())
             .show(ctx, |ui| self.header(ui));
         TopBottomPanel::bottom("bottom")
-            .exact_height(142.)
+            .exact_height(180.)
             .frame(panel())
             .show(ctx, |ui| self.command(ui, ctx));
         SidePanel::left("apps")
@@ -1502,13 +1548,14 @@ fn action_selector_fits_minimum_window_for_all_providers() {
     app.action_limit = 12;
     for model in 0..MODELS.len() {
         app.model = model;
+        app.expected = (model != 0).then(|| "X".repeat(160));
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024., 680.))),
             ..Default::default()
         };
         let _ = ctx.run(input, |ctx| {
             TopBottomPanel::bottom("bottom")
-                .exact_height(142.)
+                .exact_height(180.)
                 .frame(panel())
                 .show(ctx, |ui| {
                     let available = ui.max_rect();
@@ -1559,7 +1606,7 @@ fn hermes_fits_history_and_resets_with_session() {
     });
     let _ = ctx.run(
         RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(278., 472.))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(278., 434.))),
             ..Default::default()
         },
         |ctx| {
@@ -1654,4 +1701,26 @@ fn failed_refresh_revokes_control_until_retry() {
     app.refresh_with(&ctx, available);
     finish(&mut app);
     assert!(!app.warning && app.can_control());
+}
+
+#[test]
+fn checking_a_result_requires_a_pinned_window_and_is_reset_on_target_loss() {
+    let ctx = Context::default();
+    let mut app = App::initial(&ctx);
+    let list = json!({"desktop":"A", "windows":[], "operations":CONTROL_OPS,
+                      "monitors":[{"name":"A","region":[0,0,800,600]}]});
+    app.apply_windows(&list).unwrap();
+    assert!(app.expected.is_none());
+    app.ready = true;
+    app.input = "Apasă butonul".into();
+    app.target = Target::Front;
+    app.expected = Some("Done".into());
+    app.route(&ctx);
+    assert!(app.warning && app.pending.is_none());
+    app.target = Target::Window(json!({"id":"x"}));
+    app.apply_windows(&list).unwrap();
+    assert!(app.expected.is_none());
+    app.expected = Some("Done".into());
+    app.clear();
+    assert!(app.expected.is_none());
 }
