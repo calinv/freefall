@@ -105,6 +105,7 @@ pub enum Event {
     Verified(String),
     Switched(Value),
     Frame(u32, Vec<u8>),
+    Snapshot(u32),
     Trace(Step),
     Detail(String, String),
     Result(String, bool),
@@ -440,10 +441,43 @@ impl Worker {
         self.evidence.borrow().confirm(found)
     }
 
+    // Called with input disarmed, before restoring the Freefall window.
+    // Reuse a post-input frame when available. An instant shortcut can
+    // complete before the regular capture loop has taken even one.
+    fn preview_result(&self, c: &mut Client<WsTransport>) -> Result<(), String> {
+        let task = self.task.borrow();
+        if task.mode == RunMode::Auto || !self.evidence.borrow().ready() || self.ctl.stopped() || c.stopped() {
+            return Ok(());
+        }
+        let after = self.evidence.borrow().preview_after();
+        if task.expected.is_none()
+            && let Some(after) = after
+        {
+            thread::sleep(after.saturating_duration_since(Instant::now()));
+            c.poll_user()?;
+            if self.ctl.stopped() || c.stopped() {
+                return Ok(());
+            }
+            self.check(&task, None)?;
+            c.poll_user()?;
+            if self.ctl.stopped() || c.stopped() {
+                return Ok(());
+            }
+            if !c.capture_once()? {
+                return Err("Lipsește captura finală.".into());
+            }
+        }
+        if let Some(seq) = self.evidence.borrow().post_input_frame() {
+            eprintln!("desktop · frame #{seq} · După acțiune");
+            self.out.emit(Event::Snapshot(seq));
+        }
+        Ok(())
+    }
+
     fn observe(&self, c: &mut Client<WsTransport>) {
         let w = self.clone();
         c.visual_frame = Some(Box::new(move |seq, bytes| {
-            w.evidence.borrow_mut().frame = seq;
+            w.evidence.borrow_mut().frame(seq);
             if w.task.borrow().mode != RunMode::Auto {
                 w.out.emit(Event::Frame(seq, bytes.to_owned()))
             }
@@ -614,6 +648,12 @@ impl Worker {
                     self.observe(c);
                     first = false
                 } else {
+                    if !failed && let Err(error) = self.preview_result(c) {
+                        eprintln!("desktop · previzualizare indisponibilă · {error}");
+                        self.out.emit(Event::Status(
+                            "Acțiune executată. Nu am putut obține imaginea de după acțiune.".into(),
+                        ));
+                    }
                     if self.task.borrow().expected.is_some() {
                         match verification.borrow_mut().take() {
                             Some(Ok(message)) if !failed => self.out.emit(Event::Verified(message)),

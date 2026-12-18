@@ -18,7 +18,7 @@ Așteaptă încheierea fiecărei comenzi înainte de următoarea. Verifică rezu
 | Firefox | Mută cursorul în centrul butonului Plus fără clic. | Cursorul ajunge pe Plus. Contorul rămâne la 0. |
 | Firefox | Apasă o singură dată pe Plus. | Un singur clic, contorul arată Valoare 1. |
 | Firefox | Scrie Maria în câmpul Nume. | Câmpul conține Maria o singură dată. Contorul rămâne la 1. |
-| Firefox | Deschide un tab nou. | Apare exact un tab nou în aceeași fereastră. |
+| Firefox | Deschide un tab nou. | Apare exact un tab nou în aceeași fereastră. În **Urmărește**, verifică imaginea **După acțiune**. Selectează **Apasă taste** pentru a revedea pagina inițială. |
 | Spotify | Mută cursorul în centrul butonului de redare sau pauză, fără clic. | Cursorul ajunge în interiorul butonului. Starea redării rămâne aceeași. |
 | Spotify | Dacă se redă muzică, pune-o pe pauză. Dacă este deja pe pauză sau nu ești sigur, nu apăsa nimic. | Când muzica rulează, poziția piesei se oprește. Repetă cererea în pauză și verifică să nu repornească. |
 

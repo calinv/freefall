@@ -82,17 +82,28 @@ impl Query {
 /// A successful no-op or a stale capture cannot confirm the effect of an input.
 #[derive(Default)]
 pub struct Evidence {
-    pub frame: u32,
+    frame: u32,
     posted_at: Option<u32>,
+    preview_after: Option<Instant>,
     rejected: bool,
 }
 
 impl Evidence {
+    pub fn frame(&mut self, seq: u32) {
+        self.frame = seq;
+        if self.preview_after.is_some_and(|at| Instant::now() >= at) {
+            self.preview_after = None;
+        }
+    }
+
     pub fn record(&mut self, ok: bool, via: Option<&str>) {
         if !ok {
             self.rejected = true;
         } else if via.is_some_and(|s| !s.is_empty() && s != "noop") {
             self.posted_at = Some(self.frame);
+            // A buffer delivered immediately after a shortcut can still
+            // show the previous UI. This delay is for preview only.
+            self.preview_after = Some(Instant::now() + Duration::from_millis(250));
         }
     }
 
@@ -100,8 +111,18 @@ impl Evidence {
         !self.rejected && self.posted_at.is_some()
     }
 
+    pub fn preview_after(&self) -> Option<Instant> {
+        self.preview_after.filter(|_| self.ready())
+    }
+
+    pub fn post_input_frame(&self) -> Option<u32> {
+        self.posted_at
+            .filter(|&seq| !self.rejected && self.frame > seq)
+            .map(|_| self.frame)
+    }
+
     pub fn confirm(&self, found: bool) -> Result<String, String> {
-        if !self.ready() || !self.posted_at.is_some_and(|seq| self.frame > seq) {
+        if self.post_input_frame().is_none() {
             return Err("Verificare neconcludentă. Lipsește o acțiune confirmată sau un cadru nou.".into());
         }
         if !found {
@@ -139,5 +160,27 @@ mod tests {
         e.record(false, None);
         e.frame += 1;
         assert!(e.confirm(true).is_err());
+    }
+
+    #[test]
+    fn preview_waits_for_a_frame_after_the_last_input() {
+        let mut e = Evidence::default();
+        e.frame(13);
+        e.record(true, Some("noop"));
+        assert!(e.preview_after().is_none());
+        e.record(true, Some("portal"));
+        assert!(e.preview_after().is_some());
+        assert_eq!(e.post_input_frame(), None);
+        e.preview_after = Some(Instant::now());
+        e.frame(14);
+        e.record(true, Some("noop"));
+        assert!(e.preview_after().is_none());
+        assert_eq!(e.post_input_frame(), Some(14));
+        e.record(true, Some("portal"));
+        assert_eq!(e.post_input_frame(), None);
+        e.record(false, None);
+        e.frame(15);
+        assert!(e.preview_after().is_none());
+        assert_eq!(e.post_input_frame(), None);
     }
 }

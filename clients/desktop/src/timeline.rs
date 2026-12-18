@@ -5,7 +5,7 @@ use freefall_client_core::{
 use serde::Deserialize;
 use std::collections::VecDeque;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Step {
     pub cmd_id: String,
     pub seq: Option<u32>,
@@ -34,10 +34,17 @@ impl Step {
         }
         let step: Self = serde_json::from_value(event.data).ok()?;
         step.seq?;
-        Some(step)
+        (step.verb != "snapshot").then_some(step)
+    }
+    pub fn is_input(&self) -> bool {
+        matches!(
+            self.verb.as_str(),
+            "move" | "click" | "double" | "drag" | "scroll" | "type" | "press" | "el_press" | "el_type"
+        )
     }
     pub fn title(&self) -> &str {
         match self.verb.as_str() {
+            "snapshot" => "După acțiune",
             "minimize" => "Minimizare",
             "switch" => "Schimbare fereastră",
             "click" => "Clic",
@@ -78,6 +85,9 @@ impl Step {
         }
     }
     pub fn status(&self) -> &str {
+        if self.verb == "snapshot" {
+            return "Cadru primit";
+        }
         match self.reason.as_deref() {
             Some("duplicate") => "Repetiție blocată",
             Some("limit") => "Limită atinsă",
@@ -125,19 +135,33 @@ impl Timeline {
         self.begin();
         self.record(Step {
             cmd_id: format!("kwin_{}", self.request),
-            seq: None,
             verb: verb.into(),
             source: "kwin".into(),
-            ms: 0,
-            x: None,
-            y: None,
-            chars: None,
-            keys: None,
-            reason: None,
             text: Some(app),
             ok: Some(true),
-            request: self.request,
-            motion: vec![],
+            ..Step::default()
+        });
+    }
+    pub fn finish(&mut self, seq: u32) {
+        if self.latest != Some(seq) || self.frames.back().map(|f| f.0) != Some(seq) {
+            return;
+        }
+        // A terminal "done" may already refer to the new frame. Compare with
+        // the most recent executed input, even when history is pinned.
+        let input = self
+            .steps
+            .iter()
+            .rev()
+            .find(|s| s.request == self.request && s.ok == Some(true) && s.reason.is_none() && s.is_input());
+        if input.and_then(|s| s.seq).is_none_or(|n| n >= seq) {
+            return;
+        }
+        self.record(Step {
+            cmd_id: format!("snapshot_{}", self.request),
+            seq: Some(seq),
+            verb: "snapshot".into(),
+            source: "client".into(),
+            ..Step::default()
         });
     }
     pub fn frame(&mut self, seq: u32, bytes: Vec<u8>) {
@@ -224,5 +248,109 @@ mod tests {
         t.record(denied);
         assert_eq!(t.steps.len(), 1);
         assert_eq!(t.current().unwrap().status(), "Refuzată");
+    }
+
+    fn clicked() -> Timeline {
+        let mut t = Timeline::default();
+        t.begin();
+        t.frame(1, vec![1]);
+        let mut click = step("a", 1);
+        click.ok = Some(true);
+        click.motion.push(crate::pointer::Sample {
+            pixel: [100., 44.],
+            observed: true,
+        });
+        t.record(click);
+        t
+    }
+
+    #[test]
+    fn follow_shows_clean_snapshot_and_preserves_input_for_navigation() {
+        let mut t = clicked();
+        t.frame(2, vec![2]);
+        assert_eq!(t.image().unwrap().0, 1);
+        t.finish(2);
+        t.finish(2);
+        assert_eq!(t.steps.len(), 2);
+        assert!(t.selected.is_none());
+        let snapshot = t.current().unwrap();
+        assert_eq!(snapshot.title(), "După acțiune");
+        assert_eq!(snapshot.status(), "Cadru primit");
+        assert_eq!(snapshot.source, "client");
+        assert_eq!((snapshot.x, snapshot.y, snapshot.ok), (None, None, None));
+        assert!(snapshot.motion.is_empty());
+        assert_eq!(t.image().unwrap().1, [2]);
+        t.navigate(-1);
+        assert_eq!(t.image().unwrap().1, [1]);
+        assert_eq!(t.current().unwrap().motion[0].pixel, [100., 44.]);
+        t.navigate(1);
+        assert_eq!(t.current().unwrap().verb, "snapshot");
+    }
+
+    #[test]
+    fn snapshot_after_done_respects_pinned_selection() {
+        let mut t = clicked();
+        t.selected = Some("a".into());
+        t.frame(2, vec![2]);
+        let mut done = step("b", 2);
+        done.verb = "done".into();
+        done.ok = Some(true);
+        t.record(done);
+        t.finish(2);
+        assert_eq!(t.image().unwrap().0, 1);
+        t.selected = None;
+        assert_eq!(t.current().unwrap().verb, "snapshot");
+        t.navigate(-1);
+        assert_eq!(t.current().unwrap().verb, "done");
+    }
+
+    #[test]
+    fn snapshot_requires_latest_frame_after_current_request_input() {
+        let mut t = clicked();
+        t.finish(1);
+        t.frame(2, vec![]);
+        t.frame(3, vec![]);
+        t.finish(2);
+        assert_eq!(t.steps.len(), 1);
+        t.begin();
+        t.frame(4, vec![]);
+        t.finish(4);
+        t.frame(5, vec![]);
+        let mut failed = step("b", 4);
+        failed.ok = Some(false);
+        t.record(failed);
+        t.finish(5);
+        let mut done = step("c", 4);
+        done.verb = "done".into();
+        done.ok = Some(true);
+        t.record(done);
+        t.finish(5);
+        assert_eq!(t.steps.len(), 3);
+    }
+
+    #[test]
+    fn snapshots_share_history_limits() {
+        let mut t = clicked();
+        t.frame(2, vec![]);
+        t.finish(2);
+        t.navigate(0);
+        for seq in 3..35 {
+            t.frame(seq, vec![]);
+        }
+        assert!(t.image().is_none());
+        for seq in 3..51 {
+            t.record(step(&format!("c_{seq}"), seq));
+        }
+        assert_eq!(t.steps.len(), 48);
+        assert!(t.selected.is_none());
+    }
+
+    #[test]
+    fn snapshots_are_local_only() {
+        let event = serde_json::from_str(
+            r#"{"type":"visual.trace","data":{"cmd_id":"s","source":"client","verb":"snapshot","seq":2,"ms":0}}"#,
+        )
+        .unwrap();
+        assert!(Step::from_event(event).is_none());
     }
 }

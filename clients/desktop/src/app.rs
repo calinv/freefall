@@ -2,7 +2,7 @@ use crate::{
     backend::{Event, Kind, MODELS, Plan, Question, Request, RunMode, Session, Task},
     platform::{Recording, bridge},
     screens::Selection,
-    timeline::Timeline,
+    timeline::{Step, Timeline},
 };
 use eframe::egui::*;
 use freefall_client_core::{
@@ -25,6 +25,17 @@ const MINT: Color32 = Color32::from_rgb(107, 230, 200);
 const TINT: Color32 = Color32::from_rgb(29, 60, 58);
 const RED: Color32 = Color32::from_rgb(255, 137, 113);
 const GOLD: Color32 = Color32::from_rgb(250, 198, 116);
+fn step_color(s: &Step) -> Color32 {
+    if s.verb == "snapshot" {
+        FADED
+    } else if s.reason.is_some() || s.ok == Some(false) {
+        RED
+    } else if s.ok == Some(true) {
+        MINT
+    } else {
+        GOLD
+    }
+}
 fn command_log_path() -> std::path::PathBuf {
     use std::path::PathBuf;
     std::env::var_os("XDG_STATE_HOME")
@@ -604,6 +615,7 @@ impl App {
                     }
                 }
                 Event::Frame(seq, data) => self.timeline.frame(seq, data),
+                Event::Snapshot(seq) => self.timeline.finish(seq),
                 Event::Detail(id, text) => {
                     if let Some(s) = self.timeline.steps.iter_mut().find(|s| s.cmd_id == id) {
                         s.text = Some(text)
@@ -972,6 +984,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .selectable_label(self.timeline.selected.is_none(), "Urmărește")
+                    .on_hover_text("Arată ultimul pas și imaginea de după acțiune când se încheie cererea.")
                     .clicked()
                 {
                     self.timeline.selected = None
@@ -1039,13 +1052,7 @@ impl App {
                         req = s.request;
                         caption(ui, format!("CEREREA  {req:02}"))
                     }
-                    let color = if s.reason.is_some() || s.ok == Some(false) {
-                        RED
-                    } else if s.ok == Some(true) {
-                        MINT
-                    } else {
-                        GOLD
-                    };
+                    let color = step_color(s);
                     if row(
                         ui,
                         s.title(),
@@ -1071,9 +1078,13 @@ impl App {
             self.texture = image.and_then(|(id, bytes)| decode(ctx, bytes).map(|t| (*id, t)));
         }
         ui.horizontal(|ui| {
-            ui.heading(match seq {
-                Some(n) => format!("Cadru #{n}"),
-                None => "Previzualizare".into(),
+            ui.heading(match (seq, s.map(|step| step.verb.as_str())) {
+                (Some(n), Some("snapshot")) => format!("După acțiune · #{n}"),
+                (Some(n), _) if s.is_some_and(Step::is_input) => {
+                    format!("Înainte de acțiune · #{n}")
+                }
+                (Some(n), _) => format!("Cadru #{n}"),
+                _ => "Previzualizare".into(),
             });
             if let Some((_, t)) = &self.texture {
                 caption(ui, format!("{} × {}", t.size()[0], t.size()[1]))
@@ -1211,16 +1222,10 @@ impl App {
             ui.horizontal(|ui| {
                 ui.strong(s.source_label());
                 ui.colored_label(
-                    if s.reason.is_some() || s.ok == Some(false) {
-                        RED
-                    } else if s.ok == Some(true) {
-                        MINT
-                    } else {
-                        GOLD
-                    },
+                    step_color(s),
                     s.status(),
                 );
-                if s.seq.is_some(){caption(ui, format!("{} ms", s.ms));}
+                if s.seq.is_some() && s.verb != "snapshot" {caption(ui, format!("{} ms", s.ms));}
                 if !s.motion.is_empty(){
                     let verified=s.motion.len()>1 && s.motion.last().is_some_and(|m|m.observed) && s.ok!=Some(false);
                     ui.colored_label(MINT,if verified{"Cursor verificat"}else{"Traseu trimis"})
@@ -1545,6 +1550,43 @@ fn decode(ctx: &Context, bytes: &[u8]) -> Option<TextureHandle> {
     }
     let image = ColorImage::from_rgb([info.width as usize, info.height as usize], &rgb);
     Some(ctx.load_texture("brain-frame", image, TextureOptions::LINEAR))
+}
+
+#[test]
+fn shortcut_preview_switches_textures_and_preserves_the_original_frame() {
+    use freefall_linux::pixels::Canvas;
+    let ctx = Context::default();
+    let mut app = App::initial(&ctx);
+    let render = |app: &mut App| {
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| app.preview(ui, ctx));
+        });
+        app.texture.as_ref().unwrap().0
+    };
+    let mut frame = Canvas::black(160, 90);
+    app.timeline.begin();
+    app.timeline.frame(13, frame.jpeg(80).unwrap());
+    let mut key = Step::from_event(
+        serde_json::from_value(json!({
+            "type":"visual.trace", "data":{
+                "cmd_id":"c_1","source":"instant","verb":"press","keys":"ctrl+t","seq":13,"ms":0
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    key.ok = Some(true);
+    app.timeline.record(key);
+    assert_eq!(render(&mut app), 13);
+    frame.rgb.fill(255);
+    app.timeline.frame(14, frame.jpeg(80).unwrap());
+    app.timeline.finish(14);
+    assert_eq!(render(&mut app), 14);
+    app.timeline.navigate(-1);
+    assert_eq!(render(&mut app), 13);
+    assert_eq!(app.timeline.current().unwrap().detail(), "CTRL+T");
+    app.timeline.selected = None;
+    assert_eq!(render(&mut app), 14);
 }
 
 #[test]

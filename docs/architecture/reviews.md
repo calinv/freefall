@@ -27,3 +27,11 @@ Am revizuit împreună bugetul cererii și permisiunile adaptorului. Brain păst
 Clientul a confirmat mutarea și a trimis un cadru nou. Brain a mai cerut trei decizii, toate blocate de restricția de input. Cererea simplă de mutare se încheie acum după confirmarea clientului și o captură proaspătă, chiar când cursorul nu apare în imagine. Aceasta confirmă deplasarea raportată de client. Identificarea butonului de către model trebuie în continuare verificată separat.
 
 Testele acoperă o mutare refuzată, lipsa unui cadru nou, o întrebare suplimentară și următorul clic într-o cerere separată. Qwen 8B a ales un punct din interiorul butonului Plus într-o probă cu două butoane sintetice și imagine identică înainte și după mutare.
+
+## A doua probă în Firefox · imaginea după o scurtătură
+
+Clientul a afișat pagina inițială după apăsarea tastelor. O comandă directă putea termina execuția înainte de următoarea captură. În plus, istoricul păstra vizibil cadrul folosit pentru alegerea acțiunii. Am revizuit împreună capturarea rezultatului și afișarea în istoric.
+
+În Debug și Pas cu pas, clientul reutilizează o captură de după ultimul input. Dacă lipsește ori a sosit prea repede, așteaptă până la 250 ms de la confirmarea inputului, verifică din nou fereastra și cere o singură captură înainte de a readuce Freefall în prim-plan. O cerere cu verificare AT-SPI folosește cadrul verificării. Modul Auto rămâne neschimbat.
+
+Testele simulează Ctrl+T, afișarea noului cadru și revenirea la cel inițial. Am verificat și selecția manuală, expirarea cadrelor, refuzul și trecerea la altă cerere. Aplicațiile lente pot afișa o stare intermediară. Rămâne de verificat pe KDE ce imagine livrează PipeWire după deschiderea unui tab.

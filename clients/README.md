@@ -123,8 +123,13 @@ jpeg-decoder to display the frames already sent to the brain.
    uses `parec` and the console's local Whisper installation. Each
    recording is capped at 60 seconds. Audio stays on the computer.
 4. **Debug** shows the JPEG associated with each proposed action,
-   including its pixel coordinates, source and outcome. Select a row
-   to review it or use **Urmărește** to follow the newest action.
+   including its pixel coordinates, source and outcome. In **Urmărește**,
+   the last row **După acțiune** shows a clean frame after the last input
+   of a successful request. For fast shortcuts the client may send one
+   extra frame to Brain before restoring its own window. This snapshot can
+   show an intermediate state while the application is still loading.
+   Select an action row to inspect the original image with its overlays.
+   Use **Urmărește** to return to the newest frame.
    **Pas cu pas** asks before each input. **Auto** skips the image
    history for new commands. All three keep the safety checks and the
    chosen action limit. Approval prompts can display the actual text.
