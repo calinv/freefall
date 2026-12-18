@@ -65,13 +65,18 @@ def test_unaligned_or_nonreciprocal_metadata_cannot_constrain_a_plan(entries):
 def test_toggle_pair(monkeypatch, observations, expected, complete):
     as_brain_host(monkeypatch, "linux")
     monkeypatch.setenv("FREEFALL_HERMES", "1")
+    task = "If sound is on, " + ", ".join(GOALS)
     model = FakeProvider(script=["click 24 24", "click 55 24", 'done "2: second source selected"', "click 24 24"])
+    intent = FakeProvider(script=['{"kind":"conditional"}', json.dumps(dict(actions=GOALS))])
+    intent.vendor = "ollama"
+    model.intent_reader = lambda: intent
     reader = FakeProvider(script=['{"fields":[]}', json.dumps(dict(actions=PAIR)), *observations])
     reader.vendor = "ollama"
     model.target_reader = lambda: reader
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
 
-    async def plan(*args):
+    async def plan(self, objective, limit, model):
+        assert objective == task and limit == 6
         return VisualPlan(GOALS)
 
     monkeypatch.setattr("freefall.server.visual_plan.HermesPlanner.plan", plan)
@@ -79,7 +84,7 @@ def test_toggle_pair(monkeypatch, observations, expected, complete):
     async def run():
         async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
             session.cfg.provider = "ollama:fixture"
-            await send(ws, "input.text.append", text=", ".join(GOALS), visual_action_limit=6)
+            await send(ws, "input.text.append", text=task, visual_action_limit=6)
             await until(ws, "visual.plan", steps=list(GOALS))
             execution = session.planning.execution
             for index, x in enumerate(expected):

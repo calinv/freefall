@@ -83,3 +83,9 @@ Au trecut 798 de teste Python și 24 de probe locale cu Qwen 8B. În proba compl
 - Pe un player sintetic, Qwen 8B și 30B au interpretat pictograma izolată pentru piesa următoare ca redare. Pe grupul mărit de trei pictograme, 8B a identificat schimbarea piesei. 30B a descris derularea înainte și înapoi. Aceste observații depind de imaginile și întrebările folosite.
 - Pentru același scenariu, Codex a propus clicuri la (480, 485), (550, 485) și (480, 485). Simulatorul a reluat proba de la primul clic după corectarea citirii butonului implicit al mouse-ului. Planul a rămas fix. Codex a recunoscut schimbarea titlului și a pictogramelor de redare.
 - Testele simulate verifică blocarea unui clic din pasul anterior, folosirea imaginii mărite, oprirea când starea este neclară și evitarea unei acțiuni deja realizate. Proba locală cu Hermes include pornirea din pauză și redarea automată la schimbarea piesei. Verificarea manuală pe [desktopul KDE](../test-desktop-kde.md) rămâne separată.
+
+## Condiții într-o cerere cu mai mulți pași
+
+În două sesiuni consecutive, cererea de pauză, schimbare a piesei și reluare a redării s-a oprit la primul cadru cu `condition review unknown`. Qwen 8B a reprodus clasificarea întregii cereri ca o singură acțiune condiționată. Brain nu a pornit planificarea în acele două încercări.
+
+Am revizuit împreună alegerea traseului și interpretarea pașilor. O primă modificare a clasificării a afectat o cerere de completare a formularului în care utilizatorul descria al doilea pas înaintea primului. Am păstrat clasificarea inițială și am limitat verificarea suplimentară la cererile condiționate cu Ollama. Testele resping fragmente inventate, suprapuse sau în ordine inversă și verifică primirea cererii originale de către Hermes. Dacă modelul copiază un pas întreg în locul etichetei unui buton, Brain îi prezintă separat cererea originală și pașii pentru o singură corectare înainte de execuție.

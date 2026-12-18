@@ -44,7 +44,11 @@ Pentru o pereche recunoscută, Brain cere separat citirea pictogramei mărite î
 
 ## Schimbare condiționată de starea vizibilă
 
-Două butoane diferite pot controla aceeași stare. Pentru o cerere clasificată drept schimbare condiționată, Brain permite cel mult un clic stânga simplu sau o comandă de tastatură, indiferent de coordonate. Repetarea unei cereri deja executate păstrează această restricție pe durata prezenței sale în istoricul sesiunii.
+O condiție poate privi doar unul dintre pașii unei cereri. Când Ollama clasifică o cerere nouă drept condiționată, Brain cere separat modelului să citeze în ordine acțiunile din textul original. Acest apel folosește doar text. Brain verifică dacă fragmentele apar în această ordine și fără suprapuneri. Dacă lista este invalidă, cererea se oprește înainte de primul clic. O cerere condiționată cu mai multe acțiuni urmează planificarea obișnuită, inclusiv prin Hermes când este activ. Planificatorul primește cererea completă, cu condiția inițială. Fragmentele nu devin comenzi.
+
+În jurnal, `visual request · route=ConditionalAction` indică o cerere tratată ca o singură acțiune condiționată. Pentru o secvență cu Hermes, caută `visual request · route=Hermes` și `visual plan · steps=…`. Numărul de pași aparține planului propus de Hermes și poate diferi de numărul fragmentelor.
+
+Două butoane diferite pot controla aceeași stare. Pentru o singură acțiune condiționată, Brain permite cel mult un clic stânga simplu sau o comandă de tastatură, indiferent de coordonate. Repetarea unei cereri deja executate păstrează această restricție pe durata prezenței sale în istoricul sesiunii.
 
 Cu Qwen, Brain cere mai întâi modelului o comparație între acțiunea oferită de pictogramă și cea cerută. Această etapă consumă o tură și nu poate trimite comenzi. Dacă butonul oferă deja acțiunea inversă, Brain lasă starea intactă. O comparație ambiguă, contradictorie sau incompletă oprește cererea fără input. Furnizorii care emit exclusiv comenzi fac evaluarea inițială în turul de planificare.
 

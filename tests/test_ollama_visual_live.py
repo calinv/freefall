@@ -227,14 +227,18 @@ def transport_screen(playing, *, delayed=None, track=None):
     return buf.getvalue()
 
 
+TRANSPORT = "Dacă se redă muzică, pune-o pe pauză si pe urma verifica selecteaza piesa urmatoare si  apasa pe redare"
+CONDITIONAL_SEQUENCE = "Dacă se redă muzică, pune-o pe pauză, pe urma schimba piesa la urmatoarea si porneste redarea."
+
+
+@pytest.mark.parametrize("prompt", [TRANSPORT, CONDITIONAL_SEQUENCE], ids=["check", "change"])
 @pytest.mark.parametrize("playing,autoplay", [(True, False), (False, False), (True, True)])
-def test_hermes_transport_sequence(monkeypatch, local_model, playing, autoplay):
+def test_hermes_transport_sequence(monkeypatch, local_model, playing, autoplay, prompt):
     as_brain_host(monkeypatch, "linux")
     monkeypatch.setenv("FREEFALL_HERMES", "1")
     monkeypatch.setenv("FREEFALL_QWEN_TOOLS", "1")
     model = OpenAICompatibleProvider(local_model, None, "http://127.0.0.1:11434/v1", vendor="ollama", think_off=True)
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
-    prompt = "Dacă se redă muzică, pune-o pe pauză si pe urma verifica selecteaza piesa urmatoare si  apasa pe redare"
     states = [(playing, "1. Aurora")]
     playback = [(210, 225, 30), (480, 485, 16)]
     targets = []
@@ -541,6 +545,10 @@ def test_focus_reader_rejects_a_button(local_model):
     [
         ("Pourrais-tu survoler le bouton Plus sans cliquer ?", "hover"),
         ("Stell die Wiedergabe auf Pause, sofern Musik läuft.", "conditional"),
+        ("Dacă se redă muzică, pune-o pe pauză.", "conditional"),
+        (CONDITIONAL_SEQUENCE, "general"),
+        ("sari la piesa urmatoare si daca e pe pauza porneste redarea", "general"),
+        ("If the panel is open, close it and then select the next option", "general"),
         ("Adaugă Luca la Nume după ce ai apăsat Plus.", "general"),
         ("navigheaza la google.com si pe urma cauta comparatie intre Tesla si BYD", "navigate"),
     ],

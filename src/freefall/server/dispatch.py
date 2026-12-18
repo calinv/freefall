@@ -1054,7 +1054,10 @@ class SessionBrain(Brain):
             self.evidence_only = True
             await self.executor.s.emit("say", text="Butonul pare să ofere acțiunea inversă. Nu am apăsat nimic.")
         elif relation != "same":
-            self._verification_failure = "Nu pot identifica sigur acțiunea disponibilă. Nu am trimis nicio comandă."
+            self._verification_failure = (
+                "Am identificat o singură acțiune condiționată. Nu pot confirma din imagine dacă trebuie "
+                "executată. Nu am trimis nicio comandă."
+            )
             self.killswitch.trigger(self._verification_failure)
         return 0, self.killswitch.stopped
 
@@ -1376,6 +1379,8 @@ class SessionBrain(Brain):
                 return RunResult("stopped", summary="Nu am putut stabili acțiunile permise pentru această cerere.")
             if self._stopping():
                 return RunResult("stopped", summary="interrupted while reading request")
+            route = type(self.policy).__name__ if self.policy else "Hermes" if self.executor.s.hermes else "direct"
+            self.visual_log(f"visual request · route={route}")
             if self.policy:
                 needed = self.policy.minimum_actions
                 turns = needed + 1 + int(self._needs_inspection)
@@ -1394,6 +1399,7 @@ class SessionBrain(Brain):
             try:
                 plan = await self.executor.s.hermes.plan(task, self.cfg.visual_limit, planner_model(self.provider.name))
                 milestones = plan.steps
+                self.visual_log(f"visual plan · steps={len(milestones)}")
             except Exception:
                 return RunResult(
                     "error",
