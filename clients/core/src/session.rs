@@ -163,6 +163,7 @@ type Verifier<T> = Box<dyn FnOnce(&mut Client<T>) -> bool>;
 enum Verification<T: Transport> {
     Pending(Verifier<T>),
     Active(Verifier<T>),
+    Checking,
 }
 
 pub struct Client<T: Transport> {
@@ -415,6 +416,12 @@ impl<T: Transport> Client<T> {
     }
 
     fn verify_visual(&mut self, request: &VisualVerify) -> Result<(), String> {
+        // Remember even premature challenges so they cannot arm a later
+        // request. Bound memory if a peer floods the session with new IDs.
+        if self.verification_ids.len() >= 4096 {
+            self.close_request();
+            return Err("Too many visual verification challenges in this session".into());
+        }
         if !self.verification_ids.insert(request.request_id.clone())
             || !matches!(self.verification, Some(Verification::Active(_)))
         {
@@ -427,8 +434,18 @@ impl<T: Transport> Client<T> {
         let deadline = self.visual_action.as_ref().and_then(|b| b.deadline);
         self.close_request();
         let before = self.seq;
-        let matched =
-            !self.stopped && self.queue.is_empty() && deadline.is_none_or(|end| Instant::now() < end) && verify(self);
+        // Input stays disarmed, but takeover still matters while the
+        // accessibility reader is running.
+        self.verification = Some(Verification::Checking);
+        let in_time = || deadline.is_none_or(|end| Instant::now() < end);
+        let matched = !self.stopped && self.queue.is_empty() && in_time() && verify(self);
+        let decision = self.poll_user()?;
+        let matched = matched
+            && decision == Decision::Ignore
+            && !self.stopped
+            && in_time()
+            && matches!(self.verification, Some(Verification::Checking));
+        self.close_request();
         // seq advances before transport writes. Require sent metadata too.
         let fresh = self.seq > before && self.frames.back().is_some_and(|(seq, _)| *seq == self.seq);
         let frame_seq = if fresh { self.seq } else { 0 };
@@ -1064,10 +1081,13 @@ impl<T: Transport> Client<T> {
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let visual_busy = self
-            .visual_action
-            .as_ref()
-            .is_some_and(|budget| budget.remaining > 0 || matches!(self.verification, Some(Verification::Active(_))));
+        let visual_busy = self.visual_action.as_ref().is_some_and(|budget| {
+            budget.remaining > 0
+                || matches!(
+                    self.verification,
+                    Some(Verification::Active(_) | Verification::Checking)
+                )
+        });
         let busy = interrupts && (visual_busy || !self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
@@ -1330,6 +1350,23 @@ mod tests {
         assert_eq!(reply(&mut brain).unwrap()["frame_seq"], 0);
 
         c.visual_action.as_mut().unwrap().deadline = None;
+        c.arm_visual_verification(|c| {
+            c.set_user_monitor(Box::new(|| {
+                vec![UserEvent {
+                    kind: crate::safety::UserEventKind::MouseDown,
+                    tag: 0,
+                    t: 1.0,
+                }]
+            }));
+            c.capture_once().unwrap()
+        })
+        .unwrap();
+        c.send_text("interrupted during verification").unwrap();
+        c.handle(&challenge(6)).unwrap();
+        assert_eq!(reply(&mut brain).unwrap()["matched"], false);
+        assert!(c.verification.is_none());
+        c.monitor = None;
+
         c.arm_visual_verification(|_| panic!("malformed challenge")).unwrap();
         c.send_text("invalid").unwrap();
         brain

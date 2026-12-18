@@ -813,6 +813,7 @@ class Session:
                     or type(d["matched"]) is not bool
                     or type(seq) is not int
                     or not 0 <= seq <= 0xFFFFFFFF
+                    or (d["matched"] and seq == 0)
                 ):
                     raise ValueError("invalid verification reply")
                 # A reply cannot satisfy a command or confirmation. Late replies
@@ -1097,6 +1098,7 @@ class Session:
             and (frame.width, frame.height) == (before.width, before.height)
             and frame.meta.get("display") == before.meta.get("display")
             and "captured" in frame.meta
+            and frame.meta["captured"] > before.meta["client_ts"]
             and shows_after(frame, brain._last_dispatch_t, brain._last_posted_client_t)
         )
 
