@@ -74,7 +74,7 @@ fn full(spec: &Value, schema: &Value) -> Value {
         other => panic!("no type in {s} ({other})"),
     };
     match ty.as_str() {
-        "string" => json!("x"),
+        "string" => s["examples"].get(0).cloned().unwrap_or(json!("x")),
         "integer" => json!(s.get("minimum").and_then(Value::as_i64).unwrap_or(0).max(1)),
         "number" => json!(1.0),
         "boolean" => json!(true),
@@ -164,6 +164,7 @@ fn client_payloads_round_trip_with_every_field() {
     check::<SessionCreate>(&s, "SessionCreate");
     check::<Display>(&s, "Display");
     check::<InputTextAppend>(&s, "InputTextAppend");
+    check::<VisualVerified>(&s, "VisualVerified");
     check::<VisualResolve>(&s, "VisualResolve");
     check::<Empty>(&s, "Empty");
     check::<CommandResults>(&s, "CommandResults");
@@ -189,6 +190,7 @@ fn client_payloads_round_trip_with_every_field() {
 fn brain_payloads_round_trip_with_every_field() {
     let s = spec();
     check::<freefall_protocol::VisualPlan>(&s, "VisualPlan");
+    check::<VisualVerify>(&s, "VisualVerify");
     check::<VisualResolved>(&s, "VisualResolved");
     check::<SafetyEvent>(&s, "SafetyEvent");
     check::<ClockReport>(&s, "ClockReport");
@@ -196,6 +198,26 @@ fn brain_payloads_round_trip_with_every_field() {
     check::<LiveState>(&s, "LiveState");
     check::<LiveTranscript>(&s, "LiveTranscript");
     check::<LiveActivity>(&s, "LiveActivity");
+}
+
+#[test]
+fn verification_requires_a_valid_id_and_evidence_for_a_match() {
+    let id = "0123456789abcdef".repeat(2);
+    let mut request = json!({"type":"visual.verify","id":"e","session":"s","ts":1,"data":{"request_id":id}});
+    assert_eq!(
+        BrainEvent::parse(&request.to_string()).unwrap(),
+        BrainEvent::VisualVerify(VisualVerify { request_id: id.clone() })
+    );
+    request["data"]["text"] = json!("unexpected");
+    assert!(BrainEvent::parse(&request.to_string()).is_err());
+    request["data"] = json!({"request_id":id.to_uppercase()});
+    assert!(BrainEvent::parse(&request.to_string()).is_err());
+    let mut result = json!({"request_id":id,"matched":true,"frame_seq":0});
+    assert!(ClientEvent::decode("visual.verified", result.clone()).is_err());
+    result["matched"] = json!(false);
+    assert!(ClientEvent::decode("visual.verified", result.clone()).is_ok());
+    result["text"] = json!("unexpected");
+    assert!(ClientEvent::decode("visual.verified", result).is_err());
 }
 
 #[test]

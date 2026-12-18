@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "visual.plan"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "visual.plan", "visual.verify"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -71,11 +71,11 @@
       "additionalProperties": false,
       "properties": {
         "type": {"enum": [
-          "session.create", "input.text.append", "visual.resolve", "input.audio.end", "computer.command.results", "computer.input.nack",
+          "session.create", "input.text.append", "visual.resolve", "visual.verified", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
-          "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "visual.plan", "visual.trace", "visual.resolved", "clock.report", "error",
+          "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "visual.plan", "visual.trace", "visual.resolved", "visual.verify", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -87,6 +87,7 @@
         {"if": {"properties": {"type": {"const": "session.create"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/SessionCreate"}}}},
         {"if": {"properties": {"type": {"const": "input.text.append"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputTextAppend"}}}},
         {"if": {"properties": {"type": {"const": "visual.resolve"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/VisualResolve"}}}},
+        {"if": {"properties": {"type": {"const": "visual.verified"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/VisualVerified"}}}},
         {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
@@ -113,6 +114,7 @@
         {"if": {"properties": {"type": {"const": "visual.plan"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/VisualPlan"}}}},
         {"if": {"properties": {"type": {"const": "visual.trace"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/VisualTrace"}}}},
         {"if": {"properties": {"type": {"const": "visual.resolved"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/VisualResolved"}}}},
+        {"if": {"properties": {"type": {"const": "visual.verify"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/VisualVerify"}}}},
         {"if": {"properties": {"type": {"const": "clock.report"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ClockReport"}}}},
         {"if": {"properties": {"type": {"const": "error"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Error"}}}},
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
@@ -178,13 +180,27 @@
       "properties": {
         "text": {"type": "string"},
         "visual_action_limit": {"type": "integer", "minimum": 1, "maximum": 12, "description": "Bound real pointer and keyboard actions for an owner-authenticated interactive Linux Drive request on the selected monitor."},
+        "visual_verify": {"type": "boolean", "description": "Opt in to local desktop text verification for this request after session.created advertises visual_verification."},
         "visual_browser": {"type": "boolean", "description": "With visual_action_limit only. The selected window is a known browser for this request. A planning hint that grants no additional access."},
         "element_action_limit": {"type": "integer", "minimum": 1, "maximum": 12, "description": "Interactive Linux private background only. Bound AT-SPI actions for this request, observe after each one. The client also enforces its own limit. Never combined with replay, routine_only or spoken."},
         "routine_only": {"type": "boolean", "description": "Explicit Run button. Reject if the named routine is absent. Never treat the name as a new planner prompt."},
         "replay": {"type": "boolean", "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."},
         "spoken": {"type": "boolean", "description": "true: the app transcribed a push to talk on device after the brain answered error speech_fallback. Handled like the brain's own transcript: noise tags dropped, a stop word stops, the pointer from input.audio.end is kept. Never with replay or routine_only."}
       },
-      "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}, {"text": "open safari", "spoken": true}]
+      "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}, {"text": "open safari", "spoken": true}, {"text": "check the editor", "visual_verify": true}]
+    },
+    "VisualVerified": {
+      "x-events": ["visual.verified"], "x-direction": "client-to-brain", "x-swift": "VisualVerified",
+      "description": "Report only the local comparison result and frame sequence. An inconclusive or refused check returns matched false and frame_seq zero.",
+      "type": "object", "required": ["request_id", "matched", "frame_seq"], "additionalProperties": false,
+      "properties": {
+        "request_id": {"$ref": "#/$defs/VerificationId"},
+        "matched": {"type": "boolean"},
+        "frame_seq": {"type": "integer", "minimum": 0, "maximum": 4294967295}
+      },
+      "if": {"properties": {"matched": {"const": true}}},
+      "then": {"properties": {"frame_seq": {"minimum": 1}}},
+      "examples": [{"request_id": "0123456789abcdef0123456789abcdef", "matched": true, "frame_seq": 42}, {"request_id": "abcdef0123456789abcdef0123456789", "matched": false, "frame_seq": 0}]
     },
     "VisualResolve": {
       "x-events": ["visual.resolve"], "x-direction": "client-to-brain", "x-swift": "VisualResolve",
@@ -400,13 +416,14 @@
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
         "stt": {"type": ["string", "null"], "description": "speech-to-text spec; the app names its company in the disclosure unless voice_local"},
+        "visual_verification": {"type": "boolean", "description": "Supports local desktop text verification with the visual.verify capability."},
         "visual_actions": {"type": "boolean", "description": "Supports owner-authenticated visual Drive requests with visual_action_limit."},
         "element_actions": {"type": "boolean", "description": "Supports element_action_limit and post-action checks in this private Linux session."},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"freefall owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."}
       },
-      "examples": [{"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local", "stt": "off", "voice_local": false}]
+      "examples": [{"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local", "stt": "off", "voice_local": false}, {"session": "s_2", "brain": "freefall/0.2", "visual_verification": true}]
     },
     "LabelUpdated": {
       "x-events": ["computer.label.updated"], "x-direction": "brain-to-client", "x-swift": "LabelUpdated",
@@ -508,6 +525,17 @@
         "origin": {"enum": ["user", "model"], "description": "user: typed, spoken or re-activated in the app; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."}
       },
       "examples": [{"task_id": 1, "state": "active", "title": "show me a dry run", "notes": [], "origin": "user"}]
+    },
+    "VerificationId": {
+      "type": "string", "pattern": "^[0-9a-f]{32}$", "maxLength": 32,
+      "examples": ["0123456789abcdef0123456789abcdef"]
+    },
+    "VisualVerify": {
+      "x-events": ["visual.verify"], "x-direction": "brain-to-client", "x-swift": "VisualVerify",
+      "description": "Ask the opted-in client to check desktop text locally. The expected text stays on the client.",
+      "type": "object", "required": ["request_id"], "additionalProperties": false,
+      "properties": {"request_id": {"$ref": "#/$defs/VerificationId"}},
+      "examples": [{"request_id": "0123456789abcdef0123456789abcdef"}]
     },
     "VisualResolved": {
       "x-events": ["visual.resolved"], "x-direction": "brain-to-client", "x-swift": "VisualResolved",

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{BRAIN_TO_CLIENT, CLIENT_TO_BRAIN, Envelope, Mode, NackScope, ev};
-pub use crate::{VisualResolve, VisualResolved};
+pub use crate::{VisualResolve, VisualResolved, VisualVerified, VisualVerify};
 
 // ------------------------------------------------------------------ client -> brain
 
@@ -83,6 +83,8 @@ pub struct InputTextAppend {
     pub visual_action_limit: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visual_browser: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_verify: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub element_action_limit: Option<u8>,
     /// A History replay: the task starts with origin model, never remembered.
@@ -376,6 +378,7 @@ pub enum ClientEvent {
     SessionCreate(SessionCreate),
     InputTextAppend(InputTextAppend),
     VisualResolve(VisualResolve),
+    VisualVerified(VisualVerified),
     InputAudioEnd,
     CommandResults(CommandResults),
     InputNack(InputNack),
@@ -415,6 +418,13 @@ impl ClientEvent {
             ev::SESSION_CREATE => ClientEvent::SessionCreate(d(kind, data)?),
             ev::INPUT_TEXT_APPEND => ClientEvent::InputTextAppend(d(kind, data)?),
             ev::VISUAL_RESOLVE => ClientEvent::VisualResolve(d(kind, data)?),
+            ev::VISUAL_VERIFIED => {
+                let result: VisualVerified = d(kind, data)?;
+                if result.matched && result.frame_seq == 0 {
+                    return Err("visual.verified match requires a frame".into());
+                }
+                ClientEvent::VisualVerified(result)
+            }
             ev::INPUT_AUDIO_END => d::<Empty>(kind, data).map(|_| ClientEvent::InputAudioEnd)?,
             ev::COMMAND_RESULTS => ClientEvent::CommandResults(d(kind, data)?),
             ev::INPUT_NACK => ClientEvent::InputNack(d(kind, data)?),
@@ -443,6 +453,7 @@ impl ClientEvent {
             ClientEvent::SessionCreate(_) => ev::SESSION_CREATE,
             ClientEvent::InputTextAppend(_) => ev::INPUT_TEXT_APPEND,
             ClientEvent::VisualResolve(_) => ev::VISUAL_RESOLVE,
+            ClientEvent::VisualVerified(_) => ev::VISUAL_VERIFIED,
             ClientEvent::InputAudioEnd => ev::INPUT_AUDIO_END,
             ClientEvent::CommandResults(_) => ev::COMMAND_RESULTS,
             ClientEvent::InputNack(_) => ev::INPUT_NACK,

@@ -114,6 +114,24 @@ def test_bad_frames_are_rejected():
     assert errors({"type": "unknown.event", "data": {}})
 
 
+def test_visual_verification_fields():
+    assert "visual.verify" in SPEC["x-capabilities"]
+    request = {"request_id": "0123456789abcdef" * 2}
+    result = {**request, "matched": True, "frame_seq": 2**32 - 1}
+    for event, payload in (("visual.verify", request), ("visual.verified", result)):
+        assert not errors(envelope(event, payload))
+        assert errors(envelope(event, dict(payload, text="unexpected")))
+        for key in payload:
+            assert errors(envelope(event, {k: v for k, v in payload.items() if k != key}))
+        for invalid in ("a" * 31, "a" * 33, "A" * 32, "g" * 32, "a" * 32 + "\n"):
+            assert errors(envelope(event, dict(payload, request_id=invalid)))
+    for seq in (-1, 0, 2**32, True):
+        assert errors(envelope("visual.verified", dict(result, frame_seq=seq)))
+    assert not errors(envelope("visual.verified", dict(result, matched=False, frame_seq=0)))
+    assert errors(envelope("input.text.append", {"text": "check", "visual_verify": 1}))
+    assert errors(envelope("session.created", {"session": "s", "brain": "b", "visual_verification": 1}))
+
+
 def test_visual_plan_bounds():
     for length in range(9):
         steps = ["x" * 200] * length

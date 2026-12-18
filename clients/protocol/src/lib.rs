@@ -20,6 +20,7 @@ pub mod ev {
     pub const SESSION_CREATE: &str = "session.create";
     pub const INPUT_TEXT_APPEND: &str = "input.text.append";
     pub const VISUAL_RESOLVE: &str = "visual.resolve";
+    pub const VISUAL_VERIFIED: &str = "visual.verified";
     pub const INPUT_AUDIO_END: &str = "input.audio.end";
     pub const COMMAND_RESULTS: &str = "computer.command.results";
     pub const INPUT_NACK: &str = "computer.input.nack";
@@ -53,6 +54,7 @@ pub mod ev {
     pub const VISUAL_PLAN: &str = "visual.plan";
     pub const VISUAL_TRACE: &str = "visual.trace";
     pub const VISUAL_RESOLVED: &str = "visual.resolved";
+    pub const VISUAL_VERIFY: &str = "visual.verify";
     pub const CLOCK_REPORT: &str = "clock.report";
     pub const ERROR: &str = "error";
     pub const LIVE_STATE: &str = "live.state";
@@ -61,10 +63,11 @@ pub mod ev {
     pub const AX_QUERY: &str = "ax.query";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 20] = [
+pub const CLIENT_TO_BRAIN: [&str; 21] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::VISUAL_RESOLVE,
+    ev::VISUAL_VERIFIED,
     ev::INPUT_AUDIO_END,
     ev::COMMAND_RESULTS,
     ev::INPUT_NACK,
@@ -83,7 +86,7 @@ pub const CLIENT_TO_BRAIN: [&str; 20] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 18] = [
+pub const BRAIN_TO_CLIENT: [&str; 19] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -96,6 +99,7 @@ pub const BRAIN_TO_CLIENT: [&str; 18] = [
     ev::VISUAL_PLAN,
     ev::VISUAL_TRACE,
     ev::VISUAL_RESOLVED,
+    ev::VISUAL_VERIFY,
     ev::CLOCK_REPORT,
     ev::ERROR,
     ev::LIVE_STATE,
@@ -105,7 +109,7 @@ pub const BRAIN_TO_CLIENT: [&str; 18] = [
 ];
 
 /// Capabilities available to Rust clients. Sessions advertise the supported subset.
-pub const CAPABILITIES: [&str; 3] = ["ax.query", "ax.elements", ev::VISUAL_PLAN];
+pub const CAPABILITIES: [&str; 4] = ["ax.query", "ax.elements", ev::VISUAL_PLAN, ev::VISUAL_VERIFY];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -365,6 +369,8 @@ pub struct SessionCreated {
     /// Supports bounded Linux visual control on the selected display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visual_actions: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_verification: Option<bool>,
     /// Supports bounded interactive actions and post-action checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub element_actions: Option<bool>,
@@ -457,6 +463,32 @@ pub struct TaskUpdated {
     pub title: String,
 }
 
+fn verification_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let id = String::deserialize(deserializer)?;
+    if id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        Ok(id)
+    } else {
+        Err(serde::de::Error::custom("expected 32 lowercase hexadecimal digits"))
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VisualVerify {
+    #[serde(deserialize_with = "verification_id")]
+    pub request_id: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VisualVerified {
+    #[serde(deserialize_with = "verification_id")]
+    pub request_id: String,
+    pub matched: bool,
+    /// Zero indicates a refused or inconclusive check.
+    pub frame_seq: u32,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct VisualResolved {
@@ -486,6 +518,7 @@ pub enum BrainEvent {
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    VisualVerify(VisualVerify),
     VisualResolved(VisualResolved),
     Other(String),
 }
@@ -515,6 +548,7 @@ impl BrainEvent {
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            ev::VISUAL_VERIFY => BrainEvent::VisualVerify(data(&env)?),
             ev::VISUAL_RESOLVED => BrainEvent::VisualResolved(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),

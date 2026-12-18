@@ -48,6 +48,8 @@ import Testing
         "SayEvent": { _ = try JSONDecoder().decode(SayEvent.self, from: $0) },
         "TaskUpdated": { _ = try JSONDecoder().decode(TaskUpdated.self, from: $0) },
         "VisualResolve": { _ = try JSONDecoder().decode(VisualResolve.self, from: $0) },
+        "VisualVerify": { _ = try JSONDecoder().decode(VisualVerify.self, from: $0) },
+        "VisualVerified": { _ = try JSONDecoder().decode(VisualVerified.self, from: $0) },
         "VisualResolved": { _ = try JSONDecoder().decode(VisualResolved.self, from: $0) },
         "VisualPlan": { _ = try JSONDecoder().decode(VisualPlan.self, from: $0) },
         "VisualTrace": { _ = try JSONDecoder().decode(VisualTrace.self, from: $0) },

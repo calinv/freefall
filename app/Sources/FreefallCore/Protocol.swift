@@ -5,6 +5,7 @@ public enum EventType {
     // client -> brain
     public static let sessionCreate = "session.create"
     public static let inputTextAppend = "input.text.append"
+    public static let visualVerified = "visual.verified"
     public static let visualResolve = "visual.resolve"
     public static let inputAudioEnd = "input.audio.end"
     public static let commandResults = "computer.command.results"
@@ -40,6 +41,7 @@ public enum EventType {
     public static let inkDraw = "ink.draw"
     public static let say = "say"
     public static let taskUpdated = "task.updated"
+    public static let visualVerify = "visual.verify"
     public static let visualResolved = "visual.resolved"
     public static let visualPlan = "visual.plan"
     public static let visualTrace = "visual.trace"
@@ -378,6 +380,7 @@ public struct InputNack: Codable, Equatable, Sendable {
 public struct InputTextAppend: Codable, Equatable, Sendable {
     public var text: String
     public var replay: Bool?
+    public var visual_verify: Bool?
     public var routine_only: Bool? = nil
     /// The app's on-device transcript of a push to talk the brain could not
     /// transcribe: handled as speech (docs/PROTOCOL.md).
@@ -482,6 +485,7 @@ public struct FrameMeta: Codable, Equatable, Sendable {
 // MARK: - Typed payloads (brain -> client)
 
 public struct SessionCreated: Codable, Equatable, Sendable {
+    public var visual_verification: Bool?
     public var routines: Bool? = nil
     public var session: String
     public var brain: String?
@@ -687,6 +691,16 @@ public struct VisualResolve: Codable, Equatable, Sendable {
     public var apps: [String]
     public var selected: Int?
     public var default_browser: String?
+}
+
+public struct VisualVerify: Codable, Equatable, Sendable {
+    public var request_id: String
+}
+
+public struct VisualVerified: Codable, Equatable, Sendable {
+    public var request_id: String
+    public var matched: Bool
+    public var frame_seq: UInt32
 }
 
 public struct VisualResolved: Codable, Equatable, Sendable {
