@@ -132,15 +132,6 @@ def test_visual_verification_fields():
     assert errors(envelope("session.created", {"session": "s", "brain": "b", "visual_verification": 1}))
 
 
-def test_visual_plan_bounds():
-    for length in range(9):
-        steps = ["x" * 200] * length
-        assert not errors(envelope("visual.plan", {"steps": steps, "completed": length}))
-        assert errors(envelope("visual.plan", {"steps": steps, "completed": length + 1}))
-    for steps in [[""], ["x" * 201], ["step"] * 9]:
-        assert errors(envelope("visual.plan", {"steps": steps, "completed": 0}))
-
-
 def test_media_header_and_modes_match_the_brain():
     media = SPEC["x-media"]
     assert media["header_struct"] == HEADER.format

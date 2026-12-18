@@ -171,7 +171,7 @@ The log excludes screenshots and audio. Filtering of sensitive text is
 best effort. Keep logging off when working with private data.
 
 For a sequence of tabs in a web app, choose a limit that covers the
-requested clicks, including any navigation. The brain plans one action
+requested clicks, including any navigation. In **Freefall nativ**, Brain plans one action
 at a time and waits for a new screenshot after each. A model reply
 without a usable command uses a planning turn but no physical action.
 The default visual turn budget allows up to three turns per action and
@@ -203,7 +203,7 @@ effect on the next screenshot. Its description is a model assessment.
 The client posts the approved coordinates without application-specific
 corrections. Choose step mode to review inputs on unfamiliar interfaces.
 
-For a simple conditional request such as “If notifications are on,
+In **Freefall nativ**, for a simple conditional request such as “If notifications are on,
 disable them”, Brain allows at most one left click or key command across
 all visible controls. Qwen first compares the action offered by the
 visible control with the requested action in a separate read-only turn.
@@ -248,58 +248,47 @@ accessibility setting unchanged. The ordinary screen capture still includes
 visible text. Wayland apps that omit global coordinates may be unverifiable.
 The usual visual workflow remains available with the option off.
 
-#### Optional Hermes planner
+#### Hermes Agent
 
-Run `scripts/install-hermes.sh` from the checkout with `uv`, `unzip`,
-`sha256sum` and `curl` available. The installer uses the upstream Hermes
-lockfile and a separate Python 3.14 environment in `.scratch/hermes-venv`.
-The planner uses Ollama at `127.0.0.1:11434`. Selecting Qwen3-VL 8B
-uses `qwen3-vl:8b-instruct` for both planning and vision. Other desktop
-profiles use `qwen3-vl:30b-a3b-instruct` for planning. No automatic
-switch to another model occurs on failure.
+Choose the engine before authorizing desktop control. **Freefall nativ**
+is the default and needs no Hermes installation. **Hermes Agent** runs a
+visual conversation with the selected local Qwen3-VL model. For Codex,
+choose **Freefall nativ**. Stop sharing to switch engines. The desktop
+sets `FREEFALL_HERMES=0` or `FREEFALL_HERMES=agent` for Brain.
 
-Before starting control, check **Planificator local Hermes** in the
-history panel. Brain starts one private Hermes MCP server when the Linux
-control session opens. Plans and revisions share that process over stdio.
-There is no additional listening port. Each request gets a fresh agent
-context to keep unrelated instructions separate. Brain sends Hermes the
-goal, action limit and, for revisions, plan progress. The selected visual
-model receives the original request, current milestone and screen.
-Stop closes the server. If planning is interrupted or the connection is
-lost, the next request can start a fresh process without replaying input.
-The checklist reflects the visual model's assessment of each outcome.
-All milestones share the original action limit. Stop sharing to change
-the planner. The checkbox resets when the session ends.
+From the repository root, with `uv`, `unzip`, `sha256sum`, `curl` and
+local Ollama available, install Hermes and pull the model you intend to use.
 
-Direct shortcuts, local window selection, constrained browser navigation,
-simple conditional actions and hover-only requests
-keep their existing execution paths.
-Other visual requests start with a plan of up to eight milestones. If planning
-fails, Freefall stops the request before posting input. It never grants
-Hermes access to the general Freefall MCP server.
+```bash
+scripts/install-hermes.sh
+ollama pull qwen3-vl:8b-instruct
+```
 
-A recognized request to click a named button defaults to one left click.
-Two or three clicks require an explicit count and use one gesture. After
-the client acknowledges the gesture and sends a fresh frame, Brain moves
-on even when the image stays unchanged. For example, clicking Minus once
-does not imply a goal of reaching zero. A separately enabled AT-SPI check
-still runs at the end.
+The installer verifies the Hermes 1.0.7 archive and uses its lockfile
+in a separate Python 3.14 environment at `.scratch/hermes-venv`.
+The other supported profile is `qwen3-vl:30b-a3b-instruct`.
+Ollama must be listening on `127.0.0.1:11434`.
 
-When a milestone names a field assigned in the original request, Brain
-requires a separate focus click for that field. A click in an earlier
-milestone does not count. The literal comes from the user's request.
-If Qwen's command tool returns an unreadable reply before any command
-of that turn was dispatched, Brain retries that turn once in plain text.
-It checks the entire reply for a single command and keeps the remaining
-action budget. The next turn uses the command tool again.
+With Freefall installed in `.venv`, test the 8B profile on synthetic
+screenshots before authorizing real input. This test simulates the client
+and skips if a different model is already loaded in Ollama.
 
-After two consecutive unusable model replies on an untouched milestone,
-Brain may ask the same local planner once to revise the remaining goals.
-Completed goals and the original budgets carry over. A refusal, an
-uncertain action or a failed text check cannot trigger a revision.
-See the [KDE desktop checks](../docs/test-desktop-kde.md) for a manual trial.
+```bash
+FREEFALL_TEST_OLLAMA=1 FREEFALL_TEST_QWEN_SIZE=8b .venv/bin/python -m pytest -o addopts="" -q tests/test_ollama_visual_live.py -k hermes_agent
+```
 
-See the [implementation and evaluation plan](../docs/ROADMAP.md) and [shared architecture](../docs/architecture/README.md).
+Start `clients/linux/scripts/desktop.sh`, choose the local Qwen profile
+and **Hermes Agent**, then authorize the intended monitor and window.
+Brain starts a private worker on the first request. Each request gets
+a fresh conversation with the task, action limit and current screenshot.
+Hermes can call only the `freefall` tool. Brain checks each proposed action
+and returns the result, remaining budget and updated screenshot. The model
+can misread the screen or report success incorrectly. Check the effect in
+the application or use the separate AT-SPI verification option.
+
+**Stop** closes the worker. An interrupted request is never replayed
+automatically. See the [KDE desktop checks](../docs/test-desktop-kde.md)
+and [architecture](../docs/architecture/planning.md).
 
 ### Visual control from the KDE Plasma 6 console
 

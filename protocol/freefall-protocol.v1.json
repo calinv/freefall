@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "visual.plan", "visual.verify"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "visual.verify"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -75,7 +75,7 @@
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
-          "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "visual.plan", "visual.trace", "visual.resolved", "visual.verify", "clock.report", "error",
+          "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "visual.trace", "visual.resolved", "visual.verify", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -111,7 +111,6 @@
         {"if": {"properties": {"type": {"const": "ink.draw"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/InkDraw"}}}},
         {"if": {"properties": {"type": {"const": "say"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Say"}}}},
         {"if": {"properties": {"type": {"const": "task.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskUpdated"}}}},
-        {"if": {"properties": {"type": {"const": "visual.plan"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/VisualPlan"}}}},
         {"if": {"properties": {"type": {"const": "visual.trace"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/VisualTrace"}}}},
         {"if": {"properties": {"type": {"const": "visual.resolved"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/VisualResolved"}}}},
         {"if": {"properties": {"type": {"const": "visual.verify"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/VisualVerify"}}}},
@@ -547,27 +546,6 @@
         "message": {"type": "string", "minLength": 1, "maxLength": 512}
       },
       "examples": [{"request_id": "r1", "action": "focus", "index": 1}, {"request_id": "r2", "action": "default_browser"}, {"request_id": "r3", "action": "continue"}, {"request_id": "r4", "action": "ask", "message": "Which browser window?"}]
-    },
-    "VisualPlan": {
-      "x-events": ["visual.plan"], "x-direction": "brain-to-client", "x-swift": "VisualPlan",
-      "description": "Display-only snapshot sent only when session.create capabilities include visual.plan. Empty steps indicate planning. Only computer.commands authorizes execution.",
-      "type": "object", "required": ["steps", "completed"], "additionalProperties": false,
-      "properties": {
-        "steps": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 200}},
-        "completed": {"type": "integer", "minimum": 0, "maximum": 8, "description": "Number of completed steps from the start of the list."}
-      },
-      "oneOf": [
-        {"properties": {"completed": {"const": 0}, "steps": {"minItems": 0}}},
-        {"properties": {"completed": {"const": 1}, "steps": {"minItems": 1}}},
-        {"properties": {"completed": {"const": 2}, "steps": {"minItems": 2}}},
-        {"properties": {"completed": {"const": 3}, "steps": {"minItems": 3}}},
-        {"properties": {"completed": {"const": 4}, "steps": {"minItems": 4}}},
-        {"properties": {"completed": {"const": 5}, "steps": {"minItems": 5}}},
-        {"properties": {"completed": {"const": 6}, "steps": {"minItems": 6}}},
-        {"properties": {"completed": {"const": 7}, "steps": {"minItems": 7}}},
-        {"properties": {"completed": {"const": 8}, "steps": {"minItems": 8}}}
-      ],
-      "examples": [{"steps": [], "completed": 0}, {"steps": ["Open browser", "Find the help page"], "completed": 1}, {"steps": ["Open browser"], "completed": 1}]
     },
     "VisualTrace": {
       "x-events": ["visual.trace"], "x-direction": "brain-to-client", "x-swift": "VisualTrace",

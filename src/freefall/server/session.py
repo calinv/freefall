@@ -47,7 +47,8 @@ from .command_log import log_command
 from .conditional import ConditionalInput
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from .interactive import ElementRequest, visual_shortcut
-from .visual_plan import HermesPlanner
+from .agent_session import AgentSessionBrain
+from .hermes_transport import HermesTransport
 from . import routines
 
 HEADER = struct.Struct(">BdI")
@@ -322,7 +323,7 @@ class Session:
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
-        self.hermes: HermesPlanner | None = None
+        self.hermes_agent: HermesTransport | None = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
@@ -521,11 +522,9 @@ class Session:
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
-        if self.visual_session and os.getenv("FREEFALL_HERMES") == "1":
-            self.hermes = HermesPlanner()
-            if not scripted(self.cfg.provider):
-                self.hermes.start()
-        if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
+        if self.visual_session and os.getenv("FREEFALL_HERMES") == "agent":
+            self.hermes_agent = HermesTransport()
+        if not self.hermes_agent and self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
             self.warming = asyncio.create_task(self.warm_provider())
 
     async def warm_provider(self):
@@ -1126,11 +1125,15 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
-    def brain(self, provider=None, decider=None, planning=False, model=None):
+    def brain(self, provider=None, decider=None, planning=False, model=None, *, agent=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
-        if model is None:
+        if agent is not None:
+            # The agent owns every model call. Safety decisions stay offline.
+            model = NoModel()
+            decision = get_decider("local", cfg)
+        elif model is None:
             decision = get_decider(decider or cfg.decider, cfg)
         else:
             try:
@@ -1140,7 +1143,9 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
-        b = SessionBrain(
+        implementation = AgentSessionBrain if agent is not None else SessionBrain
+        b = implementation(
+            **({"agent": agent} if agent is not None else {}),
             visual_log=log,
             provider=model or get_provider(provider or cfg.provider, cfg),
             decider=decision,
@@ -1260,7 +1265,13 @@ class Session:
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
         routine = None
-        if visual_limit is not None and (intent := visual_shortcut(text)) is not None:
+        agent = self.hermes_agent
+        if agent is not None:
+            if visual_limit is None or not self.visual_session or provider or (mode and mode != "drive"):
+                raise ValueError("Hermes Agent requires an authorized visual request with an action limit")
+            if self.cfg.provider not in {"ollama:qwen3-vl:8b-instruct", "ollama:qwen3-vl:30b-a3b-instruct"}:
+                raise ValueError("Hermes Agent requires local Ollama Qwen3-VL")
+        elif visual_limit is not None and (intent := visual_shortcut(text)) is not None:
             return self.start_instant(text, intent, mode, decider, user=user, visual_verify=visual_verify)
         if user and key is None and provider is None and element_request is None and visual_limit is None:
             routine = routines.match(self.routines, text)
@@ -1289,7 +1300,7 @@ class Session:
         previous = self.mode
         self.mode = mode or self.mode
         try:
-            b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
+            b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None, agent=agent)
         except Exception:
             self.mode = previous
             raise
@@ -1888,8 +1899,8 @@ class Session:
             if self.capture:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
-            if self.hermes:
-                cleanup.push_async_callback(self.hermes.close)
+            if self.hermes_agent:
+                cleanup.push_async_callback(self.hermes_agent.close)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):

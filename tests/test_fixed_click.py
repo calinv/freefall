@@ -7,10 +7,9 @@ import pytest
 
 from brain_host import as_brain_host
 from freefall.providers.fake import FakeProvider
-from freefall.server.interactive import FixedClick, parse_step_inputs
-from freefall.server.visual_plan import VisualPlan
+from freefall.server.interactive import FixedClick, identify_step_inputs, parse_step_inputs
 from freefall.tasks.execution import StepResult
-from test_interactive_agent import VISUAL, browser_step
+from test_interactive_agent import VISUAL
 from test_server import ack, client, send, until
 from test_settle_race import frame
 
@@ -61,40 +60,21 @@ def test_wrong_count_is_blocked_then_static_screen_needs_no_more_commands(monkey
     asyncio.run(run())
 
 
-def test_hermes_only_reviews_the_form_value_when_clicks_are_fixed(monkeypatch):
-    task = "Da clic de doua ori pe Plus, scrie Luca in Nume, apoi clic pe Minus"
-    steps = ("Click Plus twice", "Enter Luca in Nume", "Click Minus")
-    monkeypatch.setenv("FREEFALL_HERMES", "1")
-
-    async def plan(*args):
-        return VisualPlan(steps)
-
-    monkeypatch.setattr("freefall.server.visual_plan.HermesPlanner.plan", plan)
-    model = planner(
-        monkeypatch,
-        ["double 24 24", "click 55 24", 'type "Luca"', 'done "2: Nume contains Luca"', "click 86 24", "click 87 24"],
-        [gesture(1, "Plus", 2, "de doua ori"), gesture(3)],
-        [dict(step=2, label="Nume", value="Luca")],
-    )
-
-    async def run():
-        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
-            session.cfg.provider = "ollama:fixture"
-            await send(ws, "input.text.append", text=task, visual_action_limit=6)
-            await until(ws, "visual.plan", steps=list(steps))
-            execution = session.planning.execution
-            for index, line in enumerate(["double 24 24", "click 55 24", 'type "Luca"', "click 86 24"]):
-                await browser_step(ws, line, index)
-            await until(ws, "visual.plan", completed=3)
-            await until(ws, "task.updated", state="done")
-            assert len(model.calls) == 5 and len(session.acted) == 4
-            assert execution.results == (
-                StepResult(1, "acknowledgement"),
-                StepResult(2, "model"),
-                StepResult(1, "acknowledgement"),
-            )
-
-    asyncio.run(run())
+@pytest.mark.parametrize("valid", [True, False])
+def test_one_local_metadata_correction_before_input(valid):
+    task = "Click twice on Apply, then select another item"
+    invalid = json.dumps(dict(clicks=[dict(step=1, target="Invented", count=2, quantity="twice")]))
+    corrected = invalid.replace("Invented", "Apply")
+    reader = FakeProvider(script=[invalid, corrected if valid else invalid])
+    reader.vendor = "ollama"
+    result = identify_step_inputs(reader, task, ("Click Apply twice", "Choose another item"))
+    if valid:
+        assert asyncio.run(result) == {0: FixedClick("Apply", 2)}
+    else:
+        with pytest.raises(ValueError):
+            asyncio.run(result)
+    assert len(reader.calls) == 2 and not any(call["images"] for call in reader.calls)
+    assert all("Invented" not in msg.content for msg in reader.calls[-1]["messages"])
 
 
 @pytest.mark.parametrize("acknowledged", [False, True])

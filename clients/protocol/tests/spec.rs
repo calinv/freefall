@@ -189,7 +189,6 @@ fn client_payloads_round_trip_with_every_field() {
 #[test]
 fn brain_payloads_round_trip_with_every_field() {
     let s = spec();
-    check::<freefall_protocol::VisualPlan>(&s, "VisualPlan");
     check::<VisualVerify>(&s, "VisualVerify");
     check::<VisualResolved>(&s, "VisualResolved");
     check::<SafetyEvent>(&s, "SafetyEvent");
@@ -218,17 +217,6 @@ fn verification_requires_a_valid_id_and_evidence_for_a_match() {
     assert!(ClientEvent::decode("visual.verified", result.clone()).is_ok());
     result["text"] = json!("unexpected");
     assert!(ClientEvent::decode("visual.verified", result).is_err());
-}
-
-#[test]
-fn visual_plan_is_a_display_only_event() {
-    for data in spec()["$defs"]["VisualPlan"]["examples"].as_array().unwrap() {
-        let reply = json!({"type":"visual.plan","id":"e","session":"s","ts":1,"data":data});
-        assert_eq!(
-            BrainEvent::parse(&reply.to_string()).unwrap(),
-            BrainEvent::Other("visual.plan".into())
-        );
-    }
 }
 
 #[test]

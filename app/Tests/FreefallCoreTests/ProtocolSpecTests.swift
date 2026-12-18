@@ -51,7 +51,6 @@ import Testing
         "VisualVerify": { _ = try JSONDecoder().decode(VisualVerify.self, from: $0) },
         "VisualVerified": { _ = try JSONDecoder().decode(VisualVerified.self, from: $0) },
         "VisualResolved": { _ = try JSONDecoder().decode(VisualResolved.self, from: $0) },
-        "VisualPlan": { _ = try JSONDecoder().decode(VisualPlan.self, from: $0) },
         "VisualTrace": { _ = try JSONDecoder().decode(VisualTrace.self, from: $0) },
         "ClockReport": { _ = try JSONDecoder().decode(ClockReport.self, from: $0) },
         "ErrorEvent": { _ = try JSONDecoder().decode(ErrorEvent.self, from: $0) },

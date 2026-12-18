@@ -4,6 +4,16 @@
 
 Înainte de următoarea pereche revizuim împreună comportamentul celor două componente. Verificăm ce se întâmplă la succes, refuz, întrerupere și pierderea țintei. Căutăm regresii în fluxul vizual implicit, probleme de compatibilitate și date private care ar putea ajunge în protocol sau jurnal. Înregistrăm corecțiile, testele și ce necesită încă o probă manuală.
 
+> Recenziile istorice care menționează planificarea sau revizuirea pașilor prin Hermes descriu prototipul retras. Rezultatele respective nu evaluează [Hermes Agent](planning.md).
+
+## Selecția motorului și execuția prin Hermes Agent
+
+Am verificat împreună selectorul desktop și traseul comenzilor până la client. Freefall nativ pornește independent. Hermes Agent păstrează o conversație pe durata cererii și refolosește procesul între cereri. Erorile de comunicare opresc cererea fără reluarea acțiunii sau schimbarea automată a motorului.
+
+Prima probă a scos la iveală o captură inițială veche. Acum agentul primește cea mai recentă imagine disponibilă. După input verificăm secvența și timpul de captură. Înainte de tastare verificăm și dacă s-a schimbat zona câmpului. Testele acoperă refuzul, anularea, răspunsurile întârziate de la cererea anterioară și finalizarea după o acțiune blocată.
+
+Au trecut 1.259 de teste Python, 158 de teste Rust și trei probe cu Qwen3-VL 8B local pe capturi sintetice. În modul nativ au fost selectate trei taburi în ordine. În Hermes Agent am verificat două comenzi în aceeași sesiune și o cerere în care al doilea buton apare după primul clic. Compilarea cu PipeWire, Clippy și Ruff au trecut. Rămân [proba pe desktopul KDE](../test-desktop-kde.md) și compilarea pe macOS.
+
 ## Etapele 1 și 2 · Starea cererii și adaptorul de ferestre
 
 Am revizuit împreună bugetul cererii și permisiunile adaptorului. Brain păstrează consumul între pași, iar clientul reverifică fereastra și punctul de input înainte de execuție. Testele acoperă pierderea controlului, selecția fără activare, o operație indisponibilă și lipsa unei observații după input. Scurtăturile directe mai au o cale separată de execuție, iar originea cererii nu este încă unificată între toate modurile.

@@ -4,7 +4,7 @@
 
 Un răspuns pozitiv al clientului confirmă trimiterea inputului. O captură mai nouă permite inspectarea efectului. O verificare independentă compară o valoare observată cu o așteptare fixată înaintea acțiunii. Aceste informații se păstrează separat.
 
-În prezent, Brain înregistrează intern sursa finalizării unui pas. Pentru pașii Hermes, modelul vizual descrie rezultatul și Brain verifică numărul pasului și formatul descrierii. În modul privat, [verificările literale](../../src/freefall/server/interactive.py) caută valoarea cerută în tabelul de accesibilitate asociat unei capturi proaspete.
+În prezent, Brain înregistrează intern sursa finalizării unui pas. În [Hermes Agent](planning.md), rezumatul final reprezintă interpretarea modelului. Pentru confirmare independentă verificăm efectul în aplicație. În modul privat, [verificările literale](../../src/freefall/server/interactive.py) caută valoarea cerută în tabelul de accesibilitate asociat unei capturi proaspete.
 
 ## Verificarea locală a unui text nou
 

@@ -11,8 +11,6 @@ from PIL import Image, ImageDraw, ImageFont
 
 from brain_host import as_brain_host
 from freefall.providers.openai_compatible import OpenAICompatibleProvider
-from freefall.server.visual_plan import HermesPlanner
-from freefall.tasks.execution import Execution
 from test_interactive_agent import HOVER_PLUS, VISUAL
 from test_server import HEADER, ack, client, send
 
@@ -44,54 +42,23 @@ def local_model():
     return local_model
 
 
-def test_hermes_revises_remaining_goal(local_model):
-    run = Execution("Selectează mai întâi tabul 2, apoi tabul 5.", 2, ("Tabul 2 este activ", "Continuă"))
-    run.record_action(11)
-    run.observed(12)
-    run.complete_step("model")
-
-    async def check():
-        planner = HermesPlanner()
-        try:
-            return await planner.revise(run, local_model)
-        finally:
-            await planner.close()
-
-    revision = asyncio.run(check())
-    run.revise_remaining(revision.steps)
-    assert run.completed == 1 and run.remaining == 1 and run.steps[0] == "Tabul 2 este activ"
-    assert "5" in run.current and "2" not in run.current
-
-
 @pytest.mark.parametrize("order", [(5, 6, 7), (7, 4, 2), (3, 2, 6), (4, 7, 5), (2, 5, 3)])
-@pytest.mark.parametrize("mode", ["text", "tools", "hermes"])
+@pytest.mark.parametrize("mode", ["text", "tools"])
 def test_tab_order(monkeypatch, mode, order, local_model):
     as_brain_host(monkeypatch, "linux")
-    monkeypatch.setenv("FREEFALL_HERMES", "1" if mode == "hermes" else "0")
+    monkeypatch.setenv("FREEFALL_HERMES", "0")
     monkeypatch.setenv("FREEFALL_QWEN_TOOLS", "0" if mode == "text" else "1")
 
-    original = HermesPlanner.plan
-
-    async def local_plan(self, task, limit, model):
-        assert model == local_model
-        return await original(self, task, limit, model)
-
-    monkeypatch.setattr(HermesPlanner, "plan", local_plan)
     model = OpenAICompatibleProvider(local_model, None, "http://127.0.0.1:11434/v1", vendor="ollama", think_off=True)
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
 
     async def run():
-        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan", "visual.verify"]) as (
-            ws,
-            session,
-        ):
+        async with client(**VISUAL, confirmations=False) as (ws, session):
             session.cfg.provider = model.name
             session.cfg.decider = "local"
             session.cfg.stt_language = "ro"
             seq = 18
             seen = []
-            progress = []
-            verified = False
 
             async def show():
                 nonlocal seq
@@ -111,7 +78,6 @@ def test_tab_order(monkeypatch, mode, order, local_model):
                 text=f"Selectează pe rând taburile {order[0]}, {order[1]} și {order[2]}.",
                 visual_action_limit=3,
                 visual_browser=True,
-                visual_verify=mode == "hermes",
             )
             task = asyncio.create_task(refresh())
             try:
@@ -120,15 +86,6 @@ def test_tab_order(monkeypatch, mode, order, local_model):
                         obj = json.loads(await ws.recv())
                         kind, data = obj["type"], obj["data"]
                         assert kind not in ("error", "confirm.request"), data
-                        if kind == "visual.verify":
-                            assert mode == "hermes" and not verified and tuple(seen) == order
-                            assert progress == [0, 1, 2]
-                            await show()
-                            await send(ws, "visual.verified", **data, matched=True, frame_seq=seq)
-                            verified = True
-                        if kind == "visual.plan" and data["steps"]:
-                            assert len(data["steps"]) == 3 and data["completed"] == len(seen)
-                            progress.append(data["completed"])
                         if kind == "computer.commands":
                             for command in data["cmds"]:
                                 line = command["line"]
@@ -143,12 +100,116 @@ def test_tab_order(monkeypatch, mode, order, local_model):
                                 await show()
                         if kind == "task.updated" and data["state"] in ("stopped", "done"):
                             assert data["state"] == "done" and tuple(seen) == order
-                            assert verified == (mode == "hermes")
-                            assert progress == ([0, 1, 2, 3] if mode == "hermes" else [])
                             return
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_hermes_agent_switches_tabs_across_requests(monkeypatch, local_model):
+    """Two commands in one authorized session, using synthetic screenshots only."""
+    requests = []
+    for tab in (5, 2):
+        left = 30 + (tab - 1) * 130
+        requests.append(
+            (f"Dă un singur clic pe Tab {tab} și verifică dacă este selectat.", [(left, 70, left + 119, 119)])
+        )
+    _agent_clicks(monkeypatch, local_model, [screen(i) for i in (0, 4, 1)], requests)
+
+
+def test_hermes_agent_follows_new_button_in_one_task(monkeypatch, local_model):
+    """The location of the second button is revealed only after the first click."""
+    buttons = [(140, 110, 380, 190), (550, 290, 830, 370)]
+    font = ImageFont.truetype("DejaVuSans.ttf", 32)
+    screens = []
+    for stage, label in enumerate(("Start", "Confirmă", "Finalizat")):
+        image = Image.new("RGB", (960, 480), "white")
+        draw = ImageDraw.Draw(image)
+        if stage < len(buttons):
+            left, top, right, bottom = buttons[stage]
+            draw.rounded_rectangle(buttons[stage], 12, fill="#235cce")
+            draw.text(((left + right) // 2, (top + bottom) // 2), label, font=font, fill="white", anchor="mm")
+        else:
+            draw.text((480, 240), label, font=font, fill="green", anchor="mm")
+        buf = io.BytesIO()
+        image.save(buf, "JPEG")
+        screens.append(buf.getvalue())
+    prompt = "Apasă pe Start, apoi pe butonul Confirmă care apare și verifică mesajul Finalizat."
+    _agent_clicks(monkeypatch, local_model, screens, [(prompt, buttons)])
+
+
+def _agent_clicks(monkeypatch, local_model, screens, requests):
+    from test_server import Config, until
+
+    if local_model != "qwen3-vl:8b-instruct":
+        pytest.skip("Hermes Agent smoke test uses the local 8B profile")
+    as_brain_host(monkeypatch, "linux")
+    monkeypatch.setenv("FREEFALL_HERMES", "agent")
+    # Configure the owner before session.create so the worker can start with the session.
+    config = Config(provider=f"ollama:{local_model}", decider="local", stt="off", stt_language="ro")
+    monkeypatch.setattr("test_server.Config", lambda **_: config)
+    workers = []
+
+    async def run():
+        async with client(**VISUAL, confirmations=False) as (ws, session):
+            seq = 18
+            stage = 0
+
+            async def show():
+                nonlocal seq
+                seq += 1
+                await ws.send(HEADER.pack(1, float(seq), seq) + screens[stage])
+                await send(ws, "media.frame.meta", seq=seq, display=7, captured=float(seq))
+
+            async def refresh():
+                while True:
+                    await asyncio.sleep(0.35)
+                    await show()
+
+            refresh_task = asyncio.create_task(refresh())
+            try:
+                for prompt, targets in requests:
+                    remaining = iter(targets)
+                    await show()
+                    first_frame = seq
+                    assert await session.ring.wait_for(lambda frame, start=first_frame: frame.seq >= start, timeout=3)
+                    await send(
+                        ws,
+                        "input.text.append",
+                        text=prompt,
+                        visual_action_limit=2,
+                    )
+                    async with asyncio.timeout(90):
+                        while True:
+                            event = json.loads(await ws.recv())
+                            kind, data = event["type"], event["data"]
+                            assert kind not in ("visual.plan", "confirm.request", "error"), data
+                            if kind == "computer.commands":
+                                (cmd,) = data["cmds"]
+                                if not cmd["line"].startswith("done "):
+                                    assert first_frame <= cmd["seq"] <= seq, cmd
+                                    verb, x, y, *args = cmd["line"].split()
+                                    assert verb == "click" and args in ([], ["left"]), cmd
+                                    target = next(remaining, None)
+                                    assert target is not None, cmd
+                                    left, top, right, bottom = target
+                                    assert left <= int(x) <= right and top <= int(y) <= bottom, cmd
+                                    stage += 1
+                                    first_frame = seq + 1
+                                await ack(ws, cmd)
+                                await show()
+                            if kind == "task.updated" and data["state"] in ("done", "stopped"):
+                                assert data["state"] == "done" and next(remaining, None) is None, data
+                                break
+                    await until(ws, "computer.label.updated", label="Listening")
+                    workers.append(session.hermes_agent._process)
+                assert all(worker is workers[0] for worker in workers) and workers[0].returncode is None
+            finally:
+                refresh_task.cancel()
+                await asyncio.gather(refresh_task, return_exceptions=True)
+        assert workers[0].returncode is not None
 
     asyncio.run(run())
 
@@ -201,19 +262,12 @@ def test_hover_plus_without_visible_cursor(monkeypatch, local_model):
     asyncio.run(run())
 
 
-def transport_screen(playing, *, delayed=None, track=None):
+def transport_screen(playing, *, delayed=None):
     """Large and small controls, optionally with one showing stale state."""
     image = Image.new("RGB", (960, 540), "#171717")
     draw = ImageDraw.Draw(image)
     draw.rectangle((0, 445, 960, 540), "#080808")
     draw.text((96, 110), "Mix", font=ImageFont.truetype("DejaVuSans.ttf", 52), fill="white")
-    if track is not None:
-        draw.text((40, 485), track, font=ImageFont.truetype("DejaVuSans.ttf", 26), fill="white", anchor="lm")
-        for x, direction in [(410, -1), (550, 1)]:
-            draw.ellipse((x - 20, 465, x + 20, 505), fill="#303030")
-            base, tip = x - direction * 8, x + direction * 6
-            draw.polygon([(base, 476), (tip, 485), (base, 494)], "white")
-            draw.line((tip + direction, 476, tip + direction, 494), fill="white", width=3)
     for x, y, color, r in [(210, 225, "#45dc82", 30), (480, 485, "white", 16)]:
         draw.ellipse((x - r, y - r, x + r, y + r), fill=color)
         h = round(r * 0.4)
@@ -229,85 +283,6 @@ def transport_screen(playing, *, delayed=None, track=None):
 
 TRANSPORT = "Dacă se redă muzică, pune-o pe pauză si pe urma verifica selecteaza piesa urmatoare si  apasa pe redare"
 CONDITIONAL_SEQUENCE = "Dacă se redă muzică, pune-o pe pauză, pe urma schimba piesa la urmatoarea si porneste redarea."
-
-
-@pytest.mark.parametrize("prompt", [TRANSPORT, CONDITIONAL_SEQUENCE], ids=["check", "change"])
-@pytest.mark.parametrize("playing,autoplay", [(True, False), (False, False), (True, True)])
-def test_hermes_transport_sequence(monkeypatch, local_model, playing, autoplay, prompt):
-    as_brain_host(monkeypatch, "linux")
-    monkeypatch.setenv("FREEFALL_HERMES", "1")
-    monkeypatch.setenv("FREEFALL_QWEN_TOOLS", "1")
-    model = OpenAICompatibleProvider(local_model, None, "http://127.0.0.1:11434/v1", vendor="ollama", think_off=True)
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
-    states = [(playing, "1. Aurora")]
-    playback = [(210, 225, 30), (480, 485, 16)]
-    targets = []
-    if playing:
-        targets.append(playback)
-        states.append((False, "1. Aurora"))
-    targets.append([(550, 485, 20)])
-    states.append((autoplay, "2. Eclipse"))
-    if not autoplay:
-        targets.append(playback)
-        states.append((True, "2. Eclipse"))
-
-    async def run():
-        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
-            session.cfg.provider = model.name
-            session.cfg.decider = "local"
-            session.cfg.stt_language = "ro"
-            seq = 18
-            stage = 0
-            progress = []
-
-            async def show():
-                nonlocal seq
-                seq += 1
-                playing, track = states[stage]
-                await ws.send(HEADER.pack(1, float(seq), seq) + transport_screen(playing, track=track))
-                await send(ws, "media.frame.meta", seq=seq, display=7, captured=float(seq))
-
-            async def refresh():
-                while True:
-                    await asyncio.sleep(0.35)
-                    await show()
-
-            await show()
-            await send(ws, "input.text.append", text=prompt, visual_action_limit=6)
-            task = asyncio.create_task(refresh())
-            try:
-                async with asyncio.timeout(90):
-                    while True:
-                        event = json.loads(await ws.recv())
-                        kind, data = event["type"], event["data"]
-                        assert kind not in ("error", "confirm.request"), data
-                        if kind == "visual.plan" and data["steps"]:
-                            progress.append((data["completed"], len(data["steps"])))
-                        if kind == "computer.commands":
-                            (command,) = data["cmds"]
-                            line = command["line"]
-                            assert progress, line
-                            if line.startswith("done "):
-                                assert stage == len(targets), line
-                            else:
-                                assert stage < len(targets), line
-                                verb, x, y, *args = line.split()
-                                assert verb == "click" and args in ([], ["left"]), line
-                                assert any(
-                                    (int(x) - a) ** 2 + (int(y) - b) ** 2 <= r**2 for a, b, r in targets[stage]
-                                ), (stage, line)
-                                stage += 1
-                            await ack(ws, command)
-                            await show()
-                        if kind == "task.updated" and data["state"] in ("done", "stopped"):
-                            assert data["state"] == "done" and stage == len(targets), data
-                            assert progress[0][0] == 0 and progress[-1][0] == progress[-1][1], progress
-                            return
-            finally:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-
-    asyncio.run(run())
 
 
 @pytest.mark.parametrize("playing", [True, False])
@@ -385,33 +360,11 @@ def test_conditional_shared_controls(monkeypatch, local_model, playing):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(
-    ("language", "prompt"),
-    [
-        pytest.param("ro", "Apasă o dată pe butonul Plus, apoi scrie Luca în câmpul Nume.", id="ro"),
-        pytest.param("ro", "Dă un clic pe Plus, apoi completează câmpul Nume cu Luca.", id="ro-paraphrase"),
-        pytest.param("fr", "Clique une fois sur Plus, puis saisis Luca dans le champ Nume.", id="fr"),
-    ],
-)
-def test_hermes_plus_and_named_field(monkeypatch, local_model, language, prompt):
-    _check_named_field(monkeypatch, local_model, language, prompt, hermes=True)
-
-
-def test_hermes_double_plus_named_field_then_minus(monkeypatch, local_model):
-    prompt = (
-        "da clic de doua ori pe butonul Plus, pe urma scrie Luca in campul Nume "
-        "si pe urma da clic o data pe butonul Minus"
-    )
-    _check_named_field(monkeypatch, local_model, "ro", prompt, hermes=True, double_then_minus=True)
-
-
 def test_direct_named_field_german(monkeypatch, local_model):
-    _check_named_field(monkeypatch, local_model, "de", "Trage Luca in das Feld Nume ein.", hermes=False)
-
-
-def _check_named_field(monkeypatch, local_model, language, prompt, *, hermes, double_then_minus=False):
+    language = "de"
+    prompt = "Trage Luca in das Feld Nume ein."
     as_brain_host(monkeypatch, "linux")
-    monkeypatch.setenv("FREEFALL_HERMES", "1" if hermes else "0")
+    monkeypatch.setenv("FREEFALL_HERMES", "0")
     monkeypatch.setenv("FREEFALL_QWEN_TOOLS", "1")
     model = OpenAICompatibleProvider(local_model, None, "http://127.0.0.1:11434/v1", vendor="ollama", think_off=True)
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
@@ -419,19 +372,14 @@ def _check_named_field(monkeypatch, local_model, language, prompt, *, hermes, do
     plus = (300, 150, 450, 210)
     minus = (510, 150, 660, 210)
     field = (300, 290, 660, 350)
-    targets = (plus, field, None) if hermes else (field, None)
-    if double_then_minus:
-        targets += (minus,)
+    targets = (field, None)
     typing_stage = targets.index(None)
     font = ImageFont.truetype("DejaVuSans.ttf", 24)
 
     def form(stage):
         image = Image.new("RGB", (960, 480), "white")
         draw = ImageDraw.Draw(image)
-        value = int(hermes and stage > 0)
-        if double_then_minus and 0 < stage < len(targets):
-            value = 2
-        draw.text((480, 95), f"Valoare {value}", font=font, fill="black", anchor="mm")
+        draw.text((480, 95), "Valoare 0", font=font, fill="black", anchor="mm")
         for box, label in [(plus, "Plus"), (minus, "Minus")]:
             draw.rectangle(box, fill="#235cce")
             draw.text((box[0] + 75, 180), label, font=font, fill="white", anchor="mm")
@@ -447,13 +395,12 @@ def _check_named_field(monkeypatch, local_model, language, prompt, *, hermes, do
         return buf.getvalue()
 
     async def run():
-        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
+        async with client(**VISUAL, confirmations=False) as (ws, session):
             session.cfg.provider = model.name
             session.cfg.decider = "local"
             session.cfg.stt_language = language
             stage = 0
             seq = 18
-            progress = []
 
             async def show():
                 nonlocal seq
@@ -481,14 +428,9 @@ def _check_named_field(monkeypatch, local_model, language, prompt, *, hermes, do
                         obj = json.loads(await ws.recv())
                         kind, data = obj["type"], obj["data"]
                         assert kind not in ("error", "confirm.request"), data
-                        if kind == "visual.plan" and data["steps"]:
-                            if not progress:
-                                execution = session.planning.execution
-                            progress.append((data["completed"], len(data["steps"])))
                         if kind == "computer.commands":
                             (command,) = data["cmds"]
                             line = command["line"]
-                            assert bool(progress) == hermes, line
                             if not line.startswith("done "):
                                 assert stage < len(targets), line
                                 target = targets[stage]
@@ -496,10 +438,7 @@ def _check_named_field(monkeypatch, local_model, language, prompt, *, hermes, do
                                     assert line == 'type "Luca"', line
                                 else:
                                     verb, x, y, *args = line.split()
-                                    if double_then_minus and target == plus:
-                                        assert (verb, args) in (("double", []), ("click", ["left", "x2"])), line
-                                    else:
-                                        assert (verb, args) == ("click", ["left"]), line
+                                    assert (verb, args) == ("click", ["left"]), line
                                     left, top, right, bottom = target
                                     assert left <= int(x) <= right and top <= int(y) <= bottom, line
                                 stage += 1
@@ -507,14 +446,6 @@ def _check_named_field(monkeypatch, local_model, language, prompt, *, hermes, do
                             await show()
                         if kind == "task.updated" and data["state"] in ("stopped", "done"):
                             assert data["state"] == "done" and stage == len(targets), data
-                            if hermes:
-                                assert progress[0][0] == 0 and progress[-1][0] == progress[-1][1], progress
-                                if double_then_minus:
-                                    assert [result.source for result in execution.results] == [
-                                        "acknowledgement",
-                                        "model",
-                                        "acknowledgement",
-                                    ]
                             return
             finally:
                 task.cancel()
@@ -566,41 +497,6 @@ def test_visual_intent(local_model, text, expected):
         assert policy == PointerOnly(True)
     else:
         assert policy is None
-
-
-def test_hermes_reuses_process_until_session_close(local_model):
-    from pathlib import Path
-
-    children = Path(f"/proc/self/task/{os.getpid()}/children")
-    if not children.exists():
-        pytest.skip("requires Linux child process inspection")
-
-    def workers():
-        result = set()
-        for pid in children.read_text().split():
-            try:
-                if b"hermes_worker.py" in Path(f"/proc/{pid}/cmdline").read_bytes():
-                    result.add(pid)
-            except FileNotFoundError:
-                continue
-        return result
-
-    async def check():
-        before = workers()
-        planner = HermesPlanner()
-        planner.start()
-        try:
-            first = await planner.plan("Select tab 5.", 3, local_model)
-            active = workers() - before
-            assert len(active) == 1 and "5" in str(first.steps)
-            second = await planner.plan("Select tab 2.", 3, local_model)
-            assert "2" in str(second.steps) and "5" not in str(second.steps)
-            assert workers() - before == active
-        finally:
-            await planner.close()
-        assert workers() == before
-
-    asyncio.run(check())
 
 
 @pytest.mark.parametrize(

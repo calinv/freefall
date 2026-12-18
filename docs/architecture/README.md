@@ -11,7 +11,7 @@ Acest document descrie arhitectura țintă a forkului. [Stadiul implementării](
 | Mod | Cine stabilește pașii | Ce înseamnă finalizarea |
 | --- | --- | --- |
 | Interactiv | Utilizatorul cere o acțiune. Scurtăturile exacte pot evita modelul. | Agentul comunică rezultatul observat sau ce a rămas incert. |
-| Autonom | Utilizatorul dă obiectivul. Planificatorul propune pași și îi poate revizui în limitele cererii. | Agentul raportează progresul, dovezile și eventualele blocaje. |
+| Autonom | Utilizatorul dă obiectivul. Motorul ales decide următoarea acțiune pe baza observației curente. | Agentul raportează progresul, dovezile și eventualele blocaje. |
 | Scenariu | Autorul fixează pașii și rezultatele așteptate. Agentul alege cum să atingă fiecare obiectiv. | Verificările independente determină verdictul. |
 
 Modul de utilizare, metoda de control și mediul sunt alegeri separate. Un obiectiv autonom poate rula pe desktopul personal cu confirmări. Un test se poate executa exclusiv vizual într-un mediu izolat. O cerere vocală nu trebuie serializată în YAML.
@@ -20,22 +20,22 @@ Modul de utilizare, metoda de control și mediul sunt alegeri separate. Un obiec
 flowchart TD
     UI[Desktop · text sau voce] --> R[Cerere]
     CLI[CLI · MCP · scenariu] --> R
-    R --> P[Brain · obiectiv și plan]
-    P --> O[Observație asupra țintei]
-    O --> D[Propunere pentru pasul curent]
-    D --> G[Politică și buget]
+    R --> O[Brain · sesiune și captură]
+    O -->|nativ| N[Freefall · decizie vizuală]
+    O -->|agent| H[Hermes Agent · conversație cu Qwen]
+    N --> G[Brain · politică și buget]
+    H --> G
     G -->|permis| X[Executor autorizat]
     G -->|refuz| B[Blocaj sau confirmare]
     X --> V[Observație nouă și verificări]
     V -->|mai este de lucru| O
-    V -->|pas încheiat| P
     V --> T[Progres și raport]
 ```
 
 ## Decizii de proiectare
 
 - [Nucleul](agent-core.md) păstrează obiectivul original și starea execuției. Clientul local controlează accesul la dispozitive.
-- [Planificarea](planning.md) se poate schimba independent de modelul vizual. Hermes este opțional.
+- [Motorul de control vizual](planning.md) se alege înainte de autorizare. Freefall nativ este implicit. Hermes Agent folosește Qwen3-VL local.
 - [Capabilitățile](capabilities.md) descriu ce poate face sesiunea pe sistemul actual. Nucleul nu presupune că orice Linux are KWin.
 - [Execuția](execution.md) poate combina metode diferite de observare, acțiune și verificare. Controlul vizual rămâne selectabil explicit.
 - [Verificarea](verification.md) separă confirmarea trimiterii unei comenzi de dovada rezultatului.

@@ -105,12 +105,10 @@ The elapsed time `ms` runs from the planner request to line completion
 (zero for direct input). Traces include normalized key chords, character
 counts and fixed reason codes. They omit typed text and spoken summaries.
 
-The brain sends `visual.plan` only when the client includes `visual.plan`
-in `session.create` capabilities. Each event replaces the displayed plan.
-An empty `steps` list and `completed: 0` indicate planning. Otherwise, `steps` lists up to
-eight descriptions of 1–200 characters each. The first `completed` steps
-are done. This count cannot exceed the list length. The plan is for
-display only and grants no input authority.
+Both native Freefall and Hermes Agent use the same visual command, trace
+and verification events. The agent conversation stays on a private channel
+between Brain and its worker. Agent tool calls must pass the same safety
+gate before Brain sends `computer.commands`.
 
 For owner-authenticated Linux Drive sessions with screen capture, a client
 advertising `visual.verify` may receive `visual_verification: true` in

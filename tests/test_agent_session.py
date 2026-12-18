@@ -1,0 +1,262 @@
+"""Drive a real Linux visual session over fake WebSocket input with a scripted Hermes peer."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from brain_host import as_brain_host
+from freefall.server.hermes_transport import HermesTransport
+from test_interactive_agent import VISUAL, browser_step
+from test_server import ack, client, send, until
+from test_settle_race import frame
+
+MODEL = "qwen3-vl:8b-instruct"
+CLICK = "click 500 500"
+WIRE_CLICK = "click 64 48 left"
+
+
+@pytest.fixture
+def peer(monkeypatch):
+    as_brain_host(monkeypatch, "linux")
+    monkeypatch.setenv("FREEFALL_HERMES", "agent")
+    run = AsyncMock(return_value="Complete")
+    monkeypatch.setattr(HermesTransport, "run", run)
+    return run
+
+
+@pytest.fixture
+def agent(peer, monkeypatch):
+    native = Mock(side_effect=AssertionError("unexpected native route"))
+    monkeypatch.setattr("freefall.server.session.get_provider", native)
+    monkeypatch.setattr("freefall.server.session.visual_shortcut", native)
+    monkeypatch.setattr("freefall.server.dispatch.input_policy", native)
+    yield peer
+    native.assert_not_called()
+
+
+@asynccontextmanager
+async def desktop():
+    async with client(**VISUAL, capabilities=["visual.verify"], confirmations=False) as (ws, session):
+        session.cfg.provider = f"ollama:{MODEL}"
+        session.cfg.decider = "local"
+        yield ws, session
+
+
+@pytest.mark.parametrize("over_limit", [False, True])
+def test_agent_owns_first_action_and_sees_each_new_frame(agent, over_limit):
+    results = []
+
+    async def execute(*, action, **kwargs):
+        for line in (CLICK, CLICK, 'type "Maria"'):
+            results.append(await action(line))
+        if over_limit:
+            results.append(await action("click 60 24"))
+        return "Maria visible"
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, session):
+            task = "Click the name field and enter Maria"
+            await send(ws, "input.text.append", text=task, visual_action_limit=2)
+            await browser_step(ws, WIRE_CLICK, 0)
+            await browser_step(ws, 'type "Maria"', 1)
+            await until(ws, "task.updated", state="stopped" if over_limit else "done")
+            agent.assert_awaited_once()
+            request = agent.await_args.kwargs
+            assert request["task"] == task and request["model"] == MODEL and request["limit"] == 2
+            assert request["frame"].seq == 17
+            expected = [
+                ("ok", 1, 18),
+                ("blocked", 1, 18),
+                ("ok", 0, 19),
+            ]
+            if over_limit:
+                expected.append(("blocked", 0, 19))
+            assert [(r["status"], r["remaining"], r["seq"]) for r in results] == expected
+            assert results[0]["image"] != results[2]["image"] == session.ring.newest().b64()
+
+    asyncio.run(run())
+
+
+async def _click(*, action, **kwargs):
+    await action(CLICK)
+    return "Button pressed"
+
+
+def test_failed_ack_stops_before_another_tool(agent):
+    results = []
+
+    async def execute(*, action, **kwargs):
+        results.append(await action(CLICK))
+        await action("click 42 24")
+        return "Complete"
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, session):
+            await send(ws, "input.text.append", text="Click twice", visual_action_limit=2)
+            (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+            await ack(ws, cmd, ok=False)
+            await frame(ws, 18, 1.5, "red", captured=1.5)
+            await until(ws, "task.updated", state="stopped")
+            assert not results and not session.pending
+            agent.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_stop_cancels_pending_model_call(agent):
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def execute(**kwargs):
+        started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, session):
+            await send(ws, "input.text.append", text="press ctrl+t", visual_action_limit=1)
+            await asyncio.wait_for(started.wait(), 2)
+            await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])
+            await until(ws, "task.updated", state="stopped")
+            assert cancelled.is_set() and not session.pending
+
+    asyncio.run(run())
+
+
+def test_missing_runtime_stops_only_current_request(agent):
+    agent.side_effect = FileNotFoundError("private path")
+
+    async def run():
+        async with desktop() as (ws, _):
+            await send(ws, "input.text.append", text="press ctrl+t", visual_action_limit=1)
+            error = await until(ws, "error")
+            assert "private path" not in error["message"]
+            await until(ws, "task.updated", state="stopped")
+            await until(ws, "computer.label.updated", label="Listening")
+            agent.assert_awaited_once()
+            agent.side_effect = _click
+            await send(ws, "input.text.append", text="Click the field", visual_action_limit=1)
+            await browser_step(ws, WIRE_CLICK, 0)
+            await until(ws, "task.updated", state="done")
+            assert agent.await_count == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("matched", [False, True])
+def test_agent_summary_requires_client_verification(agent, matched):
+    agent.side_effect = _click
+
+    async def run():
+        async with desktop() as (ws, _):
+            await send(ws, "input.text.append", text="Click the button", visual_action_limit=1, visual_verify=True)
+            await browser_step(ws, WIRE_CLICK, 0)
+            req = await until(ws, "visual.verify")
+            await frame(ws, 19, 2.0, "red", captured=2.0)
+            await send(ws, "visual.verified", **req, matched=matched, frame_seq=19)
+            if not matched:
+                await until(ws, "error", code="unverified")
+            await until(ws, "task.updated", state="done" if matched else "stopped")
+            agent.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_native_shortcut_never_invokes_agent(peer, monkeypatch):
+    monkeypatch.setenv("FREEFALL_HERMES", "0")
+
+    async def run():
+        async with desktop() as (ws, _):
+            await send(ws, "input.text.append", text="press ctrl+t", visual_action_limit=1)
+            (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+            assert cmd["line"] == "press control+t"
+            await ack(ws, cmd)
+            await until(ws, "task.updated", state="done")
+            peer.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("provider", "fields"),
+    [
+        (f"ollama:{MODEL}", {}),
+        ("ollama:other", {"visual_action_limit": 1}),
+        ("openai:other", {"visual_action_limit": 1}),
+    ],
+)
+def test_agent_requires_local_profile_and_explicit_budget(agent, provider, fields):
+    async def run():
+        async with desktop() as (ws, session):
+            session.cfg.provider = provider
+            await send(ws, "input.text.append", text="press ctrl+t", **fields)
+            await until(ws, "error")
+            agent.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_agent_waits_for_capture_timestamp_and_rejects_changed_field(agent):
+    received = asyncio.Event()
+    proceed = asyncio.Event()
+    results = []
+
+    async def execute(*, action, **kwargs):
+        results.append(await action(CLICK))
+        received.set()
+        await proceed.wait()
+        await action('type "private"')
+        return "Done"
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, session):
+            await send(ws, "input.text.append", text="Fill field", visual_action_limit=2)
+            (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+            await ack(ws, cmd)
+            # Pixels that arrive after acknowledgement but were captured before the click.
+            await frame(ws, 18, 1.4, "white", captured=0.9, meta_delay=0.05)
+            await frame(ws, 19, 1.5, "red", captured=1.5)
+            await asyncio.wait_for(received.wait(), 2)
+            assert results[0]["seq"] == 19
+            await frame(ws, 20, 2.0, "blue", captured=2.0)
+            assert await session.ring.wait_for(lambda f: f.seq == 20, timeout=1)
+            proceed.set()
+            await until(ws, "task.updated", state="stopped")
+            assert [verb for _, verb, _ in session.acted] == ["click"]
+
+    asyncio.run(run())
+
+
+def test_observation_zoom_and_unsupported_input_do_not_post(agent):
+    results = []
+
+    async def execute(*, action, **kwargs):
+        for line in ("observe", "inspect 200 200 250 250", "hold alt", 'type "private"'):
+            results.append(await action(line))
+        return "Done"
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, session):
+            await send(ws, "input.text.append", text="Inspect", visual_action_limit=1)
+            await until(ws, "error", code="unverified")
+            assert not session.acted
+            assert [r["remaining"] for r in results] == [1, 1, 1, 1]
+            assert results[1]["zoom"] != results[1]["image"]
+            assert [r["status"] for r in results] == ["ok", "ok", "blocked", "blocked"]
+
+    asyncio.run(run())

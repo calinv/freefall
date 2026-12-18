@@ -51,7 +51,6 @@ pub mod ev {
     pub const INK_DRAW: &str = "ink.draw";
     pub const SAY: &str = "say";
     pub const TASK_UPDATED: &str = "task.updated";
-    pub const VISUAL_PLAN: &str = "visual.plan";
     pub const VISUAL_TRACE: &str = "visual.trace";
     pub const VISUAL_RESOLVED: &str = "visual.resolved";
     pub const VISUAL_VERIFY: &str = "visual.verify";
@@ -86,7 +85,7 @@ pub const CLIENT_TO_BRAIN: [&str; 21] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 19] = [
+pub const BRAIN_TO_CLIENT: [&str; 18] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -96,7 +95,6 @@ pub const BRAIN_TO_CLIENT: [&str; 19] = [
     ev::INK_DRAW,
     ev::SAY,
     ev::TASK_UPDATED,
-    ev::VISUAL_PLAN,
     ev::VISUAL_TRACE,
     ev::VISUAL_RESOLVED,
     ev::VISUAL_VERIFY,
@@ -109,7 +107,7 @@ pub const BRAIN_TO_CLIENT: [&str; 19] = [
 ];
 
 /// Capabilities available to Rust clients. Sessions advertise the supported subset.
-pub const CAPABILITIES: [&str; 4] = ["ax.query", "ax.elements", ev::VISUAL_PLAN, ev::VISUAL_VERIFY];
+pub const CAPABILITIES: [&str; 3] = ["ax.query", "ax.elements", ev::VISUAL_VERIFY];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -498,13 +496,6 @@ pub struct VisualResolved {
     pub index: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct VisualPlan {
-    pub steps: Vec<String>,
-    pub completed: usize,
 }
 
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.

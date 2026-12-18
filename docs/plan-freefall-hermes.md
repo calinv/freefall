@@ -1,7 +1,6 @@
 # Plan de implementare pentru Freefall, Qwen și Hermes
 
-> Document istoric al prototipului cu 30B. Pentru configurația curentă consultă [planul consolidat](ROADMAP.md) și [arhitectura](architecture/README.md). În prezent, profilul Qwen 8B folosește același model pentru Hermes și capturi. Regulile speciale pentru redare au fost eliminate.
-
+> Arhivă a prototipului cu planificator separat, retras din Freefall. Pentru cele două motoare actuale consultă [arhitectura](architecture/planning.md) și [instrucțiunile de instalare](../clients/README.md#hermes-agent).
 
 Obiectivul este să poți descrie o singură dată, în scris sau vocal, ce vrei să obții într-o aplicație. Freefall acționează pe interfața vizibilă și îți arată progresul. Începem pe Linux cu Firefox, păstrând aceeași cale pentru aplicațiile native.
 
@@ -35,23 +34,9 @@ Separăm testele sintetice de rezultatele obținute pe desktop. Un pas raportat 
 
 Etapele 1–3 sunt implementate în ramura `feature/linux-voice-control`. Pentru etapa 4 am rulat comparația locală cu Ollama. Verificarea pe desktopul KDE și comparația cu Codex pe aceleași scenarii rămân deschise.
 
-### Cum se activează
+### Comparație istorică
 
-Din rădăcina proiectului, `scripts/install-hermes.sh` instalează versiunea din arhiva oficială Hermes v1.0.7 în `.scratch/hermes-venv`. Este nevoie de `uv`, `unzip`, `sha256sum`, `curl` și de modelul `qwen3-vl:30b-a3b-instruct` în Ollama local. Instalarea trebuie făcută o singură dată pe acest calculator.
-
-Pornește `clients/linux/scripts/desktop.sh`. Înainte de autorizare, alege modelul vizual și bifează **Planificator local Hermes** pentru un plan explicit. Opțiunea revine la starea dezactivată după închiderea sesiunii. Pentru Qwen3-VL, apelarea instrumentului `freefall_command` este activă implicit, inclusiv fără Hermes. Pentru comparația cu răspunsul text pornește aplicația cu `FREEFALL_QWEN_TOOLS=0`.
-
-Hermes planifică o dată per cerere vizuală eligibilă. Comenzile directe, schimbarea locală a ferestrei, navigarea cu adresă explicită gestionată de Brain, deplasarea simplă a cursorului și cererea simplă de pauză își păstrează traseul dedicat. Pentru celelalte cereri vizuale, inclusiv cele scurte, bifarea opțiunii cere un plan. Dacă alegi Codex ca model vizual, acesta primește și pasul curent pe lângă cerere și captură.
-
-### Comparație locală reproductibilă
-
-Din rădăcina proiectului, cu mediile instalate și Ollama pornit, rulează
-
-```bash
-FREEFALL_TEST_OLLAMA=1 FREEFALL_TEST_QWEN_SIZE=30b .venv/bin/python -m pytest -o addopts="" -q tests/test_ollama_visual_live.py --durations=15
-```
-
-Testul folosește un client WebSocket simulat, Brain real și Qwen3-VL 30B. Aplicația simulată afișează șapte taburi desenate în memorie la 960 × 480. Testul verifică ordinea a trei clicuri, coordonatele, finalizarea în limita autorizată și progresul raportat pentru fiecare pas Hermes. Nu capturează desktopul și nu trimite evenimente sistemului de operare.
+Testul a folosit un client WebSocket simulat, Brain real și Qwen3-VL 30B. Aplicația simulată afișează șapte taburi desenate în memorie la 960 × 480. Testul verifică ordinea a trei clicuri, coordonatele, finalizarea în limita autorizată și progresul raportat pentru fiecare pas Hermes. Nu capturează desktopul și nu trimite evenimente sistemului de operare.
 
 | Configurație | Scenarii reușite în ultima rulare | Durată mediană per scenariu |
 | --- | ---: | ---: |

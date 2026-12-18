@@ -195,8 +195,7 @@ def test_conditional_first_command_cannot_send_multiple_clicks(model, proposal):
     asyncio.run(run())
 
 
-def test_opposite_action_already_available_skips_input(model, monkeypatch):
-    monkeypatch.setenv("FREEFALL_HERMES", "1")
+def test_opposite_action_already_available_skips_input(model):
     model.scripts = [OPPOSITE, "click 24 24"]
 
     async def run():

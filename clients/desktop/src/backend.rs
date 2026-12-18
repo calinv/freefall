@@ -32,11 +32,32 @@ use std::{
     time::{Duration, Instant},
 };
 
+const QWEN_8B: &str = "ollama:qwen3-vl:8b-instruct";
+const QWEN_30B: &str = "ollama:qwen3-vl:30b-a3b-instruct";
 pub const MODELS: [(&str, &str); 3] = [
-    ("Qwen3-VL 8B", "ollama:qwen3-vl:8b-instruct"),
-    ("Qwen3-VL 30B", "ollama:qwen3-vl:30b-a3b-instruct"),
+    ("Qwen3-VL 8B", QWEN_8B),
+    ("Qwen3-VL 30B", QWEN_30B),
     ("Codex · ChatGPT", "chatgpt:"),
 ];
+
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Engine {
+    #[default]
+    Freefall,
+    HermesAgent,
+}
+impl Engine {
+    fn env_value(self) -> &'static str {
+        match self {
+            Self::Freefall => "0",
+            Self::HermesAgent => "agent",
+        }
+    }
+
+    pub fn supports(self, provider: &str) -> bool {
+        self != Self::HermesAgent || matches!(provider, QWEN_8B | QWEN_30B)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum RunMode {
@@ -73,33 +94,13 @@ pub struct Question {
     pub reply: Sender<bool>,
     pub until: Instant,
 }
-#[derive(serde::Deserialize)]
-pub struct Plan {
-    pub steps: Vec<String>,
-    pub completed: usize,
-}
 
 fn visual_event(raw: &str) -> Option<Event> {
     let event: Envelope = serde_json::from_str(raw).ok()?;
-    if event.kind == "visual.plan" {
-        let plan: Plan = serde_json::from_value(event.data).ok()?;
-        if plan.steps.len() > 8
-            || plan.completed > plan.steps.len()
-            || plan
-                .steps
-                .iter()
-                .any(|s| s.trim().is_empty() || s.chars().count() > 200 || s.chars().any(char::is_control))
-        {
-            return None;
-        }
-        Some(Event::Plan(plan))
-    } else {
-        Step::from_event(event).map(Event::Trace)
-    }
+    Step::from_event(event).map(Event::Trace)
 }
 
 pub enum Event {
-    Plan(Plan),
     Ask(Question),
     Ready(bool),
     Verified(String),
@@ -135,7 +136,7 @@ struct Control {
     stop: AtomicBool,
     pause: AtomicBool,
     brain: Mutex<Option<Child>>,
-    hermes: bool,
+    engine: Engine,
 }
 impl Control {
     fn stopped(&self) -> bool {
@@ -145,9 +146,9 @@ impl Control {
         self.stop.store(true, SeqCst);
         let child = self.brain.lock().unwrap().take();
         if let Some(mut child) = child {
-            // Closing the owner's pipe lets Brain reap the MCP worker and
+            // Closing the owner's pipe lets Brain reap the Hermes worker and
             // remove its private session directory before Brain exits.
-            if self.hermes && child.stdin.take().is_some() {
+            if self.engine != Engine::Freefall && child.stdin.take().is_some() {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while Instant::now() < deadline {
                     if let Ok(Some(_)) = child.try_wait() {
@@ -185,9 +186,9 @@ impl Control {
         .env("FREEFALL_OWNER_TOKEN", token)
         .env("FREEFALL_OWNER_BRAIN", &args.brain)
         .env("FREEFALL_DESKTOP_TRACE", "1")
-        .env("FREEFALL_HERMES", if self.hermes { "1" } else { "0" })
+        .env("FREEFALL_HERMES", self.engine.env_value())
         .env("FREEFALL_DESKTOP_COMMAND_LOG", if log_commands { "1" } else { "0" });
-        if self.hermes {
+        if self.engine != Engine::Freefall {
             cmd.env("FREEFALL_EXIT_WITH_APP", "1").stdin(Stdio::piped());
         } else {
             cmd.stdin(Stdio::null());
@@ -267,12 +268,12 @@ impl Session {
         desktop: String,
         limit: u8,
         log_commands: bool,
-        hermes: bool,
+        engine: Engine,
     ) -> Self {
         let (tasks, requests) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let control = Arc::new(Control {
-            hermes,
+            engine,
             ..Control::default()
         });
         let ctl = control.clone();
@@ -603,6 +604,9 @@ impl Worker {
         }));
     }
     fn run(&self, provider: &str, requests: Receiver<Request>, limit: u8, log_commands: bool) -> Result<(), String> {
+        if !self.ctl.engine.supports(provider) {
+            return Err("Hermes Agent necesită Qwen3-VL 8B sau 30B local.".into());
+        }
         let port = TcpListener::bind(("127.0.0.1", 0))
             .and_then(|l| l.local_addr())
             .map_err(|e| e.to_string())?
@@ -795,17 +799,20 @@ fn exhausted_budgets_block_success_messages() {
 }
 
 #[test]
-fn plan_progress_requires_valid_counts_and_steps() {
-    let parse = |steps: Vec<&str>, completed: i32| {
-        visual_event(&json!({"type":"visual.plan","data":{"steps":steps,"completed":completed}}).to_string())
-    };
-    assert!(matches!(parse(vec![], 0), Some(Event::Plan(p)) if p.steps.is_empty()));
-    assert!(matches!(parse(vec!["A", "B"], 1), Some(Event::Plan(p)) if p.completed == 1));
-    assert!(parse(vec!["A"; 8], 8).is_some());
-    assert!(parse(vec!["A"; 9], 0).is_none());
-    assert!(parse(vec!["A"], -1).is_none());
-    assert!(parse(vec!["A"], 2).is_none());
-    assert!(parse(vec![" "], 0).is_none());
-    assert!(parse(vec![&"x".repeat(201)], 0).is_none());
-    assert!(parse(vec!["a\nb"], 0).is_none());
+fn session_engines_restrict_hermes_to_local_models() {
+    assert_eq!(Engine::default().env_value(), "0");
+    assert_eq!(Engine::HermesAgent.env_value(), "agent");
+    assert!(Engine::HermesAgent.supports("ollama:qwen3-vl:8b-instruct"));
+    assert!(Engine::HermesAgent.supports("ollama:qwen3-vl:30b-a3b-instruct"));
+    assert!(!Engine::HermesAgent.supports("ollama:other"));
+    assert!(!Engine::HermesAgent.supports("chatgpt:"));
+    assert!(Engine::Freefall.supports("chatgpt:"));
+}
+
+#[test]
+fn agent_preserves_debug_actions_without_planner_events() {
+    let trace = r#"{"type":"visual.trace","data":{"cmd_id":"a","source":"model","verb":"click","seq":1,"x":100,"y":44,"ms":200}}"#;
+    assert!(matches!(visual_event(trace), Some(Event::Trace(step)) if step.verb == "click"));
+    let plan = r#"{"type":"visual.plan","data":{"steps":["A"],"completed":0}}"#;
+    assert!(visual_event(plan).is_none());
 }

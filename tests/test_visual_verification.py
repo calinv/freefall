@@ -6,13 +6,12 @@ import pytest
 
 from brain_host import as_brain_host
 from freefall.providers.fake import FakeProvider
-from freefall.server.visual_plan import VisualPlan
 from freefall.tasks.execution import StepResult
 from test_interactive_agent import VISUAL, browser_step
 from test_server import ack, client, send, until
 from test_settle_race import frame
 
-CHECKED = dict(**VISUAL, capabilities=["visual.plan", "visual.verify"], confirmations=False)
+CHECKED = dict(**VISUAL, capabilities=["visual.verify"], confirmations=False)
 
 
 @pytest.fixture
@@ -20,12 +19,7 @@ def model(monkeypatch):
     as_brain_host(monkeypatch, "linux")
     model = FakeProvider()
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
-    monkeypatch.setenv("FREEFALL_HERMES", "1")
-
-    async def plan(*args):
-        return VisualPlan(("Press the button",))
-
-    monkeypatch.setattr("freefall.server.visual_plan.HermesPlanner.plan", plan)
+    monkeypatch.setenv("FREEFALL_HERMES", "0")
     return model
 
 
@@ -33,7 +27,7 @@ def model(monkeypatch):
     "case", ["match", "mismatch", "stale", "old_capture", "same_capture", "missing_meta", "hold", "timeout"]
 )
 def test_completion_requires_matching_result_and_new_frame(model, case, monkeypatch):
-    model.scripts = ["click 24 24", 'done "1: message appeared"']
+    model.scripts = ["click 24 24", 'done "message appeared"']
     if case == "timeout":
         monkeypatch.setattr("freefall.server.session.VISUAL_VERIFY_TIMEOUT", 0.1)
 
@@ -41,11 +35,10 @@ def test_completion_requires_matching_result_and_new_frame(model, case, monkeypa
         async with client(**CHECKED) as (ws, session):
             session.cfg.provider = "ollama:fixture"
             await send(ws, "input.text.append", text="Press the button", visual_action_limit=2, visual_verify=True)
-            await until(ws, "visual.plan", completed=0, steps=["Press the button"])
+            await browser_step(ws, "click 24 24", 0)
             logged = []
             monkeypatch.setattr(session.planning, "_log", lambda kind, **data: logged.append((kind, data)))
             execution = session.planning.execution
-            await browser_step(ws, "click 24 24", 0)
             (done,) = (await until(ws, "computer.commands"))["cmds"]
             await ack(ws, done)
             req = await until(ws, "visual.verify")
@@ -63,7 +56,6 @@ def test_completion_requires_matching_result_and_new_frame(model, case, monkeypa
                     ws, "visual.verified", **req, matched=case != "mismatch", frame_seq=18 if case == "stale" else 19
                 )
             if case == "match":
-                await until(ws, "visual.plan", completed=1)
                 await until(ws, "task.updated", state="done")
                 assert execution.results == (StepResult(1, "accessibility"),)
             else:
@@ -110,7 +102,7 @@ def test_browser_shortcut_is_also_verified(model, match):
 
 
 def test_no_input_cannot_confirm_a_change(model):
-    model.scripts = ['done "1: message appeared"']
+    model.scripts = ['done "message appeared"']
 
     async def run():
         async with client(**CHECKED) as (ws, session):

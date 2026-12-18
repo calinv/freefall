@@ -297,7 +297,6 @@ impl<T: Transport> Client<T> {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
         if self.visual_message.is_some() {
-            capabilities.push(ev::VISUAL_PLAN.to_string());
             capabilities.push(ev::VISUAL_VERIFY.to_string());
         }
         // The brain uses the first display until the frame metadata arrives.

@@ -1,0 +1,196 @@
+"""One external agent conversation per task. Freefall owns all desktop I/O."""
+
+from io import BytesIO
+
+from PIL import Image, ImageChops
+
+from ..brain.loop import RunResult
+from ..clock import ActionTiming
+from ..commands import GRID, Command, grid_to_frame, parse_line
+from ..tasks.execution import Execution
+from .dispatch import SessionExecutor
+from .hermes_transport import ToolBlocked, observation
+
+
+class _Stopped(Exception):
+    """Abort the conversation without replaying a possibly posted action."""
+
+
+class AgentSessionBrain(SessionExecutor):
+    def __init__(self, *args, agent, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.agent = agent
+        self.executor.focus_current = self._focus_current
+        self._blocked = False
+        self._turns = 0
+
+    def _check(self, frame):
+        s = self.executor.s
+        if (
+            self._stopping()
+            or s.stopping
+            or not s.visual_session
+            or s.guard_tripped()
+            or frame is None
+            or s.frame_hold(frame) is not None
+            or (frame.width, frame.height, frame.meta.get("display")) != self._screen
+        ):
+            raise _Stopped
+
+    def _focus_current(self, frame):
+        latest = self.ring.newest()
+        self._check(latest)
+        if focus := self.client_focus():
+            if focus["role"].casefold() not in {
+                "entry",
+                "text",
+                "text field",
+                "textbox",
+                "axtextfield",
+                "axtextarea",
+                "combo box",
+            }:
+                return False
+        if latest.jpeg == frame.jpeg:
+            return True
+        # Allow a blinking caret. A changed field or dialog needs another
+        # observation by the agent, even after the user approved the gate.
+        with Image.open(BytesIO(frame.jpeg)) as before, Image.open(BytesIO(latest.jpeg)) as after:
+            if self.last_visual[0] == "click":
+                point = self.last_visual[1]
+                x, y = point["x"], point["y"]
+                box = (x - 160, y - 50, x + 160, y + 50)
+                before, after = before.crop(box), after.crop(box)
+            delta = ImageChops.difference(before.convert("RGB"), after.convert("RGB")).convert("L")
+            return sum(delta.histogram()[32:]) <= 64
+
+    async def _verify_focus(self, frame):
+        # The tool also requires Hermes to confirm visible focus on the new image.
+        # Independently require an acknowledged focus gesture and its observation.
+        return (
+            self._has_focus_action()
+            and frame.seq > self._seq_at_mutation
+            and not self._stopping()
+            and self._focus_current(frame)
+        )
+
+    def _result(self, status, message, **extra):
+        self._check(self._frame)
+        self._request_t = self.clock.now()
+        return dict(
+            type="result",
+            status=status,
+            message=message,
+            remaining=self.execution.remaining,
+            **observation(self._frame),
+            **extra,
+        )
+
+    def _block(self, message):
+        self._blocked = True
+        return self._result("blocked", message)
+
+    async def _action(self, line):
+        self._turns += 1
+        frame = self._frame
+        self._check(frame)
+        self._check(self.ring.newest())
+        if line == "observe":
+            self._frame = self.ring.newest()
+            return self._result("ok", "Latest available screenshot.")
+        parsed = parse_line(line, width=GRID + 1, height=GRID + 1)
+        if not isinstance(parsed, Command) or parsed.verb not in {
+            "click",
+            "double",
+            "move",
+            "press",
+            "type",
+            "scroll",
+            "drag",
+            "inspect",
+        }:
+            return self._block("Invalid tool input. Use one supported command.")
+        cmd = grid_to_frame(parsed, frame.width, frame.height)
+        if cmd.verb == "inspect":
+            self._inspect(cmd, frame)
+            if not self.extra_images:
+                return self._block("Cannot zoom into this region.")
+            return self._result("ok", "Zoom from the same screen.", zoom=self.extra_images.pop().b64())
+
+        self._discard_tail = False
+        self._visual_skip = None
+        self._client_stale = False
+        self._planned_held = set(self.gate.held)
+        self._plan_app = await self.front_bundle()
+        now = self.clock.now()
+        timing = ActionTiming(self._turns, 1, cmd.raw, frame.t, self._request_t, None, now, now)
+        if not self.execution.remaining:
+            await self._trace(cmd, timing, frame, reason="limit")
+            return self._block("No actions remaining.")
+        await self._dispatch(cmd, timing, frame)
+        self._check(frame)
+        if timing.extra.get("error") or timing.extra.get("verdict") == "deny":
+            raise _Stopped
+        if timing.extra.get("skipped") or timing.extra.get("repeat_skipped"):
+            return self._block(self._visual_skip or "Input skipped. Check the latest screen.")
+        if self._last_mutating_cmd is not cmd or self.executor.s.sent_cmd_id != timing.extra.get("cmd_id"):
+            raise _Stopped
+        self.execution.record_action(self._seq_at_mutation)
+        self.last_visual = cmd.verb, cmd.args
+        self._frame = await self._observe_action(require_capture_time=True)
+        self._check(self._frame)
+        self._blocked = False
+        if cmd.verb == "type":
+            self._typing_pending = False
+        self.visual_log(
+            f"Hermes Agent · {self.visual_count}/{self.cfg.visual_limit} {cmd.verb} · frame #{self._frame.seq}"
+        )
+        return self._result("ok", "Input acknowledged. Check its effect on the new screenshot.")
+
+    async def _run(self, task):
+        self.task = task
+        self.execution = Execution(task, self.cfg.visual_limit)
+        result = await self._conversation(task)
+        result.turns = self._turns
+        result.commands = self.visual_count
+        await self._finish_run(result)
+        if result.status == "done":
+            self.execution.complete_step("accessibility" if self.visual_verify else "model")
+            await self.executor.s.emit("say", text=result.summary)
+        await self.report_updates()
+        return result
+
+    async def _conversation(self, task):
+        if self.ring.newest() is None:
+            await self.ring.wait_first(timeout=5.0)
+        self._frame = self.ring.newest()
+        if self._frame is None:
+            return RunResult("stopped", error="Nu există o captură pentru Hermes Agent.")
+        self._screen = self._frame.width, self._frame.height, self._frame.meta.get("display")
+        try:
+            self._check(self._frame)
+            self._request_t = self.clock.now()
+            summary = await self.agent.run(
+                task=task,
+                model=self.executor.s.cfg.provider.removeprefix("ollama:"),
+                limit=self.cfg.visual_limit,
+                frame=self._frame,
+                action=self._action,
+            )
+            self._check(self._frame)
+            self._check(self.ring.newest())
+        except _Stopped:
+            return RunResult("stopped", error="Acțiunea a fost întreruptă sau nu a putut fi confirmată.")
+        except ToolBlocked:
+            return RunResult("unverified", error="Ultima acțiune cerută de Hermes a fost blocată.")
+        except FileNotFoundError:
+            return RunResult("error", error="Verifică instalarea Hermes și FREEFALL_HERMES_PYTHON.")
+        except TimeoutError:
+            return RunResult("timeout")
+        except Exception as exc:
+            self.visual_log(f"Hermes Agent · {type(exc).__name__}")
+            return RunResult("error", error="Conversația cu Hermes Agent s-a întrerupt. Verifică Hermes și Ollama.")
+        if self._blocked or self._typing_pending:
+            return RunResult("unverified", error="Ultima acțiune cerută de Hermes a fost blocată.")
+        printable = "".join(c if c.isprintable() else " " for c in summary)
+        return RunResult("done", summary=" ".join(printable.split())[:1024])

@@ -43,7 +43,6 @@ public enum EventType {
     public static let taskUpdated = "task.updated"
     public static let visualVerify = "visual.verify"
     public static let visualResolved = "visual.resolved"
-    public static let visualPlan = "visual.plan"
     public static let visualTrace = "visual.trace"
     public static let clockReport = "clock.report"
     public static let error = "error"
@@ -708,11 +707,6 @@ public struct VisualResolved: Codable, Equatable, Sendable {
     public var action: String
     public var index: Int?
     public var message: String?
-}
-
-public struct VisualPlan: Codable, Equatable, Sendable {
-    public var steps: [String]
-    public var completed: Int
 }
 
 public struct VisualTrace: Codable, Equatable, Sendable {

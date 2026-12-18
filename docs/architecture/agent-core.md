@@ -17,7 +17,7 @@ Aceste concepte sunt interne. Introducem câmpuri noi în protocol doar dacă tr
 
 ## Responsabilități
 
-Brain alege pasul, cere observații, evaluează propunerile și urmărește bugetul. Clientul verifică din nou ținta și permisiunile imediat înainte de input. Un executor izolat controlează numai aplicațiile alocate rulării sale. Fiecare comandă are un singur executor.
+[Motorul activ](planning.md) alege următoarea acțiune. Brain gestionează observațiile, evaluează propunerile și urmărește bugetul. Clientul verifică din nou ținta și permisiunile imediat înainte de input. Un executor izolat controlează numai aplicațiile alocate rulării sale. Fiecare comandă are un singur executor.
 
 La schimbarea ferestrei, invalidăm identificatorii de elemente și coordonatele observației vechi. Trecerea între aplicații într-un obiectiv autonom cere o schimbare explicită a țintei în limitele autorizate. O sesiune fixată pe o singură fereastră rămâne restrânsă la ea.
 

@@ -213,7 +213,7 @@ pub struct RunHooks {
     /// the bundled brain). None: the token a launcher put in the environment
     /// for this brain URL, if any (`owner::from_env`).
     pub owner_token: Option<String>,
-    /// Install before session.create so the brain can negotiate plan updates.
+    /// Install before session.create so the brain can negotiate visual verification.
     pub visual_message: Option<crate::session::VisualMessage>,
 }
 
@@ -778,7 +778,7 @@ mod tests {
 
     /// What a stub brain received: frames, and the kinds of text messages.
     struct Received {
-        plan: bool,
+        verify: bool,
         frames: usize,
         kinds: Vec<String>,
         requests: Vec<serde_json::Value>,
@@ -799,7 +799,7 @@ mod tests {
             stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             let mut ws = tungstenite::accept(stream).unwrap();
             let mut got = Received {
-                plan: false,
+                verify: false,
                 frames: 0,
                 kinds: Vec::new(),
                 requests: Vec::new(),
@@ -812,19 +812,11 @@ mod tests {
                         let kind = v["type"].as_str().unwrap_or_default().to_string();
                         let reply = match kind.as_str() {
                             ev::SESSION_CREATE => {
-                                got.plan = v["data"]["capabilities"]
+                                got.verify = v["data"]["capabilities"]
                                     .as_array()
                                     .unwrap()
                                     .iter()
-                                    .any(|c| c == ev::VISUAL_PLAN);
-                                assert_eq!(
-                                    got.plan,
-                                    v["data"]["capabilities"]
-                                        .as_array()
-                                        .unwrap()
-                                        .iter()
-                                        .any(|c| c == ev::VISUAL_VERIFY)
-                                );
+                                    .any(|c| c == ev::VISUAL_VERIFY);
                                 let mut response = created.clone();
                                 if let Some(nonce) = v["data"]["owner_nonce"].as_str() {
                                     assert_eq!(v["data"]["drive_consent"], true);
@@ -954,7 +946,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn visual_ui_negotiates_plan_only_with_a_message_handler() {
+    fn visual_ui_negotiates_verification_only_with_a_message_handler() {
         for display in [false, true] {
             let mut hello = anthropic_brain();
             hello["visual_actions"] = true.into();
@@ -976,7 +968,7 @@ mod tests {
                 |_, _| Ok(None),
             )
             .unwrap();
-            assert_eq!(brain.join().unwrap().plan, display);
+            assert_eq!(brain.join().unwrap().verify, display);
         }
     }
 

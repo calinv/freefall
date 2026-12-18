@@ -1,5 +1,5 @@
 use crate::{
-    backend::{Event, Kind, MODELS, Plan, Question, Request, RunMode, Session, Task},
+    backend::{Engine, Event, Kind, MODELS, Question, Request, RunMode, Session, Task},
     platform::{Recording, bridge},
     screens::Selection,
     timeline::{Step, Timeline},
@@ -248,9 +248,7 @@ pub struct App {
     model: usize,
     action_limit: u8,
     log_commands: bool,
-    hermes: bool,
-    plan: Option<Plan>,
-    scroll_plan: bool,
+    engine: Engine,
     mode: RunMode,
     ready: bool,
     running: bool,
@@ -369,7 +367,7 @@ impl App {
         self.expected = None;
         self.target = target;
         if self.session.is_none() {
-            if self.hermes {
+            if self.engine != Engine::Freefall {
                 let python = std::env::var_os("FREEFALL_HERMES_PYTHON")
                     .unwrap_or_else(|| ".scratch/hermes-venv/bin/python".into());
                 if !std::path::Path::new(&python).is_file() {
@@ -392,7 +390,7 @@ impl App {
                 self.desktop.clone(),
                 self.action_limit,
                 self.log_commands,
-                self.hermes,
+                self.engine,
             ));
         } else {
             self.status(
@@ -423,8 +421,7 @@ impl App {
         self.escape = None;
         self.reveal = false;
         self.log_commands = false;
-        self.hermes = false;
-        self.plan = None;
+        self.engine = Engine::default();
         self.input.clear();
     }
     fn stop(&mut self) {
@@ -591,19 +588,6 @@ impl App {
                     self.paused = false;
                     self.focus = true;
                 }
-                Event::Plan(plan) => {
-                    if self.hermes && self.running && !self.blocked {
-                        if self.plan.as_ref().is_some_and(|previous| {
-                            !previous.steps.is_empty()
-                                && previous.completed == plan.completed
-                                && previous.steps != plan.steps
-                        }) {
-                            self.status("Hermes a revizuit pașii rămași.", false);
-                        }
-                        self.plan = Some(plan);
-                        self.scroll_plan = true;
-                    }
-                }
                 Event::Trace(step) => self.timeline.record(step),
                 Event::Blocked(e) => {
                     self.blocked = true;
@@ -661,7 +645,6 @@ impl App {
         if !self.can_control() || self.input.trim().is_empty() {
             return;
         }
-        self.plan = None;
         let verifying = self.expected.is_some();
         if let Some(expected) = &self.expected
             && (!self.ready
@@ -833,8 +816,10 @@ impl App {
                         .width(166.)
                         .selected_text(MODELS[self.model].0)
                         .show_ui(ui, |ui| {
-                            for (i, (name, _)) in MODELS.iter().enumerate() {
-                                ui.selectable_value(&mut self.model, i, *name);
+                            for (i, (name, provider)) in MODELS.iter().enumerate() {
+                                ui.add_enabled_ui(self.engine.supports(provider), |ui| {
+                                    ui.selectable_value(&mut self.model, i, *name);
+                                });
                             }
                         })
                 })
@@ -994,48 +979,23 @@ impl App {
         ui.add_enabled(self.session.is_none(), Checkbox::new(&mut self.log_commands, "Jurnal comenzi"))
             .on_hover_text("Salvează pe disc comenzile primite de Brain în toate modurile. Pot conține date private. Alege înainte de autorizare.")
             .on_disabled_hover_text("Oprește partajarea pentru a schimba salvarea comenzilor.");
-        ui.add_enabled(
-            self.session.is_none(),
-            Checkbox::new(&mut self.hermes, "Planificator local Hermes"),
-        )
-        .on_disabled_hover_text("Oprește partajarea pentru a schimba planificatorul.");
-        if self.session.is_none() {
+        ui.add_enabled_ui(self.session.is_none(), |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.engine, Engine::Freefall, "Freefall nativ");
+                ui.add_enabled_ui(Engine::HermesAgent.supports(MODELS[self.model].1), |ui| {
+                    ui.selectable_value(&mut self.engine, Engine::HermesAgent, "Hermes Agent");
+                })
+                .response
+                .on_disabled_hover_text("Alege Qwen3-VL 8B sau 30B local.");
+            });
+        })
+        .response
+        .on_disabled_hover_text("Oprește partajarea pentru a schimba motorul.");
+        if self.session.is_none() && self.engine == Engine::HermesAgent {
             caption(
                 ui,
-                if self.model == 0 {
-                    "Hermes trimite textul cererii către Qwen 8B prin Ollama local, fără capturi de ecran."
-                } else {
-                    "Hermes trimite textul cererii către Qwen 30B prin Ollama local, fără capturi de ecran."
-                },
+                "Hermes folosește textul și capturile cu Qwen local pe durata sesiunii.",
             );
-        }
-        if let Some(plan) = &self.plan {
-            ui.separator();
-            if plan.steps.is_empty() {
-                if self.running && !self.blocked {
-                    ui.label("Hermes pregătește planul…");
-                } else {
-                    caption(ui, "Hermes nu a furnizat un plan.");
-                }
-            } else {
-                caption(ui, format!("PLAN HERMES  ·  {} / {}", plan.completed, plan.steps.len()));
-                ScrollArea::vertical()
-                    .id_salt("hermes-plan")
-                    .max_height(ui.available_height() * 0.45)
-                    .show(ui, |ui| {
-                        for (i, step) in plan.steps.iter().enumerate() {
-                            let marker = if i < plan.completed { "✓" } else { "○" };
-                            let current = self.running && !self.blocked && i == plan.completed;
-                            let text =
-                                RichText::new(format!("{marker}  {step}")).color(if current { MINT } else { LIGHT });
-                            let row = ui.label(text);
-                            if current && self.scroll_plan {
-                                row.scroll_to_me(None);
-                                self.scroll_plan = false;
-                            }
-                        }
-                    });
-            }
         }
         ui.separator();
         if self.timeline.steps.is_empty() {
@@ -1646,13 +1606,8 @@ fn brain_gets_only_app_ids_and_the_pinned_index() {
 fn hermes_fits_history_and_resets_with_session() {
     let ctx = Context::default();
     let mut app = App::initial(&ctx);
-    assert!(!app.hermes);
-    app.hermes = true;
-    app.running = true;
-    app.plan = Some(Plan {
-        steps: vec!["Verifică dacă documentul selectat este deschis.".into(); 8],
-        completed: 5,
-    });
+    assert!(app.engine == Engine::Freefall);
+    app.engine = Engine::HermesAgent;
     let _ = ctx.run(
         RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(278., 434.))),
@@ -1671,7 +1626,7 @@ fn hermes_fits_history_and_resets_with_session() {
         },
     );
     app.clear();
-    assert!(!app.hermes && app.plan.is_none());
+    assert!(app.engine == Engine::Freefall);
 }
 
 #[test]

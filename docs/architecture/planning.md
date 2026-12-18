@@ -1,29 +1,30 @@
-# Planificare și modele
+# Cine decide următoarea acțiune
 
 [Arhitectură](README.md) · [Nucleu](agent-core.md) · [Scenarii](scenarios.md)
 
-## Cine alege pașii
+## Cele două moduri de control vizual
 
-Pentru o cerere simplă, Brain poate rezolva direct o scurtătură explicită sau poate da obiectivul modelului vizual. Pentru o cerere complexă, un planificator opțional poate propune obiective intermediare. În scenarii, autorul stabilește ordinea pașilor și condițiile de succes.
+Înainte de autorizare, alegi motorul în clientul desktop. Pentru schimbare, oprești partajarea și autorizezi o nouă sesiune. Clientul transmite alegerea către Brain prin `FREEFALL_HERMES`.
 
-Planificatorul primește obiectivul și limitele. Propunerile lui nu modifică destinația autorizată, bugetul, permisiunile sau verificările cerute de utilizator. Modelul vizual primește pasul curent și obiectivul original. O revizuire păstrează pașii finalizați și consumul înregistrat.
+| Motor | Valoare | Cine decide |
+| --- | --- | --- |
+| **Freefall nativ** (implicit) | `0` | Brain interpretează cererea și aplică [regulile native](execution.md). Poate rezolva direct o scurtătură sau cere modelului vizual următoarea comandă. |
+| **Hermes Agent** | `agent` | Agentul Hermes primește cererea și capturile. Alege câte o acțiune în aceeași conversație cu Qwen3-VL local, până la răspunsul final sau oprire. |
 
-## Implementarea locală
+Hermes Agent folosește profilul Ollama selectat, `qwen3-vl:8b-instruct` sau `qwen3-vl:30b-a3b-instruct`. Pentru Codex folosește modul nativ. Vezi [instalarea și testul cu imagini sintetice](../../clients/README.md#hermes-agent).
 
-Când opțiunea **Planificator local Hermes** este activă, [Brain](../../src/freefall/server/visual_plan.py) pornește un singur [server MCP Hermes](../../src/freefall/server/hermes_worker.py) la deschiderea sesiunii vizuale autorizate. Procesul folosește un director temporar și o conexiune privată prin intrarea și ieșirea standard. Singura destinație de rețea este Ollama local, la `127.0.0.1:11434`. Nu trebuie pornit manual un serviciu suplimentar.
+## Cum circulă datele în Hermes Agent
 
-Serverul încarcă biblioteca Hermes o dată. Fiecare plan și fiecare revizuire au un context de conversație propriu, deoarece agentul memorează instrucțiunile primite. Planificatorul primește text și propune până la opt obiective. Brain validează planul și trimite modelului vizual captura curentă, cererea și pasul activ. Un plan nevalid oprește cererea înainte de input.
+1. [Brain](../../src/freefall/server/hermes_transport.py) pornește la prima cerere un proces Python separat, cu director temporar și un canal privat prin intrarea și ieșirea standard. Procesul poate fi refolosit în sesiunea autorizată. Un filtru Python limitează conexiunile prin socket la Ollama pe `127.0.0.1:11434`. Acest filtru nu oferă izolarea unui container.
+2. [Procesul Hermes](../../src/freefall/server/hermes_runtime.py) creează un agent nou pentru fiecare cerere. Trimite textul, limita de acțiuni și captura inițială modelului. Singurul instrument disponibil este `freefall`. Agentul nu primește acces la shell, la serverul MCP general sau la dispozitivele de input.
+3. Instrumentul propune o comandă. Coordonatele se raportează la captura întreagă, pe o scară de la 0 la 1000 pe fiecare axă. Brain verifică propunerea și bugetul. Clientul aplică restricțiile locale înainte de input.
+4. Brain întoarce rezultatul, bugetul rămas și captura, inclusiv detaliul mărit la `inspect`. Modelul vede istoricul textual și ultimele două observații vizuale. Pentru `type`, agentul trebuie să confirme explicit că a observat focusul în câmpul cerut. Această apreciere poate fi greșită.
+5. Răspunsul final al modelului rămâne o evaluare. Pentru a confirma separat un rezultat, folosește [verificarea locală](verification.md).
 
-La **Stop**, Brain închide serverul și șterge directorul temporar. Anularea în timpul planificării sau pierderea conexiunii poate necesita un proces nou la cererea următoare. O cerere întreruptă nu se retrimite automat.
+[Adaptorul de sesiune](../../src/freefall/server/agent_session.py) gestionează comenzile vizuale în ținta autorizată. Selecția ferestrei, lansarea și schimbarea aplicațiilor prin comenzile desktop rămân operații locale separate. Agentul nu poate lărgi singur zona autorizată.
 
-Profilul desktop Qwen3-VL 8B folosește același model local pentru planificare și interpretarea capturilor. La fel funcționează profilul 30B. Apelurile se fac succesiv. În profilul vizual Codex, Hermes folosește local Qwen 30B, iar modelul vizual primește separat cererea și capturile. Testele locale din acest proiect folosesc numai Ollama, implicit 8B. Nu selectăm automat alt model la eroare.
+La **Stop**, Brain închide procesul și șterge directorul temporar. O întrerupere sau o eroare de comunicare poate necesita pornirea unui proces nou. Brain nu retrimite automat cererea întreruptă.
 
-## Când poate fi revizuit planul
+## Evaluare
 
-După două răspunsuri consecutive fără comandă utilizabilă, Brain poate cere o singură revizuire. Pasul curent trebuie să fie neatins. Dacă s-a trimis deja input pentru acest pas, așteptăm o dovadă sau oprim cererea. Un refuz ori o verificare nereușită nu justifică o nouă acțiune.
-
-Hermes primește obiectivul inițial, pașii deja finalizați, pașii neîncepuți și numărul de acțiuni rămase. Se folosește același model de planificare. Brain respinge o listă neschimbată, obiective duplicate sau un plan care depășește limitele. După revizuire, blochează repetarea exactă a comenzilor de input anterioare. Două clicuri la coordonate diferite pot avea totuși același efect. Modelul poate interpreta greșit starea aplicației.
-
-## Criteriul pentru extinderea autonomiei
-
-Comparăm aceeași situație inițială, țintă și limită de acțiuni. Urmărim finalizările verificate independent, intervențiile umane, finalizările false, repetările și durata. Extinderea replanificării cere probe că operațiile cu rezultat incert nu sunt retrimise. Memoria persistentă rămâne o opțiune separată.
+Comparăm aceeași situație inițială, țintă și limită de acțiuni. Urmărim rezultatele verificate independent, intervențiile umane, finalizările false, repetările și durata.
