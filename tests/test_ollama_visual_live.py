@@ -11,7 +11,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 from brain_host import as_brain_host
 from freefall.providers.openai_compatible import OpenAICompatibleProvider
-from freefall.server.visual_plan import request_plan
+from freefall.server.visual_plan import request_plan, request_revision
+from freefall.tasks.execution import Execution
 from test_interactive_agent import VISUAL
 from test_server import HEADER, ack, client, send
 
@@ -32,18 +33,34 @@ def screen(active):
     return buf.getvalue()
 
 
-@pytest.mark.parametrize("order", [(5, 6, 7), (7, 4, 2), (3, 2, 6), (4, 7, 5), (2, 5, 3)])
-@pytest.mark.parametrize("mode", ["text", "tools", "hermes"])
-def test_tab_order(monkeypatch, mode, order):
-    as_brain_host(monkeypatch, "linux")
-    monkeypatch.setenv("FREEFALL_HERMES", "1" if mode == "hermes" else "0")
-    monkeypatch.setenv("FREEFALL_QWEN_TOOLS", "0" if mode == "text" else "1")
+@pytest.fixture
+def local_model():
     local_model = {"8b": "qwen3-vl:8b-instruct", "30b": "qwen3-vl:30b-a3b-instruct"}[
         os.getenv("FREEFALL_TEST_QWEN_SIZE", "8b")
     ]
     loaded = httpx.get("http://127.0.0.1:11434/api/ps", trust_env=False).raise_for_status().json()["models"]
     if any(entry["name"] != local_model for entry in loaded):
         pytest.skip("another model is resident in Ollama, leaving it undisturbed")
+    return local_model
+
+
+def test_hermes_revises_remaining_goal(local_model):
+    run = Execution("Selectează mai întâi tabul 2, apoi tabul 5.", 2, ("Tabul 2 este activ", "Continuă"))
+    run.record_action(11)
+    run.observed(12)
+    run.complete_step("model")
+    revision = asyncio.run(request_revision(run, local_model))
+    run.revise_remaining(revision.steps)
+    assert run.completed == 1 and run.remaining == 1 and run.steps[0] == "Tabul 2 este activ"
+    assert "5" in run.current and "2" not in run.current
+
+
+@pytest.mark.parametrize("order", [(5, 6, 7), (7, 4, 2), (3, 2, 6), (4, 7, 5), (2, 5, 3)])
+@pytest.mark.parametrize("mode", ["text", "tools", "hermes"])
+def test_tab_order(monkeypatch, mode, order, local_model):
+    as_brain_host(monkeypatch, "linux")
+    monkeypatch.setenv("FREEFALL_HERMES", "1" if mode == "hermes" else "0")
+    monkeypatch.setenv("FREEFALL_QWEN_TOOLS", "0" if mode == "text" else "1")
 
     async def local_plan(task, limit, model):
         assert model == local_model

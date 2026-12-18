@@ -57,3 +57,67 @@ def test_separate_requests_and_no_observations_without_actions():
     assert b.remaining == 1 and not b.results
     with pytest.raises(ValueError):
         Execution("Open", 2, ("First", "  "))
+
+
+def test_revision_preserves_completed_work_and_charges():
+    run = Execution("Review order", 3, ("Open cart", "Check order"))
+    assert run.can_revise
+    run.record_action(1)
+    assert not run.can_revise
+    with pytest.raises(ValueError):
+        run.revise_remaining(("New goal",))
+    run.observed(2)
+    assert not run.can_revise
+    with pytest.raises(ValueError):
+        run.revise_remaining(("New goal",))
+    run.complete_step("visual")
+    assert run.can_revise
+    run.revise_remaining((" Check total ", "Check shipping"))
+    assert run.steps == ("Open cart", "Check total", "Check shipping")
+    assert run.objective == "Review order" and run.current == "Check total"
+    assert run.results == (StepResult(1, "visual"),)
+    assert run.actions == 1 and run.remaining == 2
+    run.complete_step("model")
+    assert not run.can_revise
+    with pytest.raises(ValueError):
+        run.revise_remaining(("Shipping",))
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        (),
+        ("A", "B", "C"),
+        (" ",),
+        ("Bad\nstep",),
+        ("x" * 201,),
+        (None,),
+        ("A", " a "),
+        (" OPEN CART ",),
+        ("Check order",),
+        (" check ORDER ",),
+    ],
+)
+def test_refused_revision_leaves_plan_intact(steps):
+    run = Execution("Review order", 2, ("Open cart", "Check order"))
+    run.complete_step("model")
+    with pytest.raises(ValueError):
+        run.revise_remaining(steps)
+    assert run.steps == ("Open cart", "Check order") and run.can_revise
+    run.revise_remaining(("x" * 200,))
+
+
+def test_revision_requires_open_explicit_plan_with_budget():
+    assert not Execution("Read", 1).can_revise
+    run = Execution("Read", 1, ("First", "Second"))
+    run.record_action(1)
+    run.observed(2)
+    run.complete_step("model")
+    assert not run.can_revise
+    run = Execution("Read", 10, tuple(str(i) for i in range(8)))
+    for _ in range(7):
+        run.complete_step("visual")
+    with pytest.raises(ValueError):
+        run.revise_remaining(("A", "B"))
+    run.complete_step("visual")
+    assert not run.can_revise

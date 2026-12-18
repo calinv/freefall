@@ -22,7 +22,7 @@ from ..tasks.execution import EvidenceSource, Execution
 from ..tasks.routines import Recording
 from ..capture.ring import shows_after
 from .interactive import ElementRequest, InputPolicy, input_policy
-from .visual_plan import accepts_evidence, milestone_hint, planner_model, request_plan
+from .visual_plan import accepts_evidence, milestone_hint, planner_model, request_plan, request_revision
 
 
 def target(cmd, frame):
@@ -433,6 +433,9 @@ class SessionBrain(Brain):
     def __init__(self, *args, visual_log, **kwargs):
         super().__init__(*args, **kwargs)
         self.visual_log = visual_log
+        self._empty_proposals = 0
+        self._revision_attempted = False
+        self._prior_inputs = []
         if isinstance(self.executor, WireSink):
             self.executor.counts_as_action = self.counts_as_action
             self.executor.stopping = self._stopping
@@ -586,7 +589,10 @@ class SessionBrain(Brain):
             if (
                 self.cfg.visual_limit is not None
                 and self.counts_as_action(cmd)
-                and (cmd.verb, cmd.args) == self.last_visual
+                and (
+                    (cmd.verb, cmd.args) == self.last_visual
+                    or (self._revision_attempted and (cmd.verb, cmd.args) in self._prior_inputs)
+                )
             ):
                 if assessment:
                     assessment.cancel()
@@ -834,6 +840,26 @@ class SessionBrain(Brain):
             milestone=run.current if run and run.milestones else None,
         )
         await self.report_updates()
+        # A refusal, uncertain input or request for evidence is not a reason
+        # to try a different plan. Only consecutive unusable model replies
+        # on a still untouched goal qualify.
+        if (
+            run
+            and run.can_revise
+            and not self._revision_attempted
+            and not self.review_only
+            and not self._stopping()
+            and not self._refused_turn
+            and result[0] == 0
+            and not result[1]
+            and self._visual_skip in {"non-command reply", "truncated reply", "rejected command"}
+        ):
+            self._empty_proposals += 1
+            if self._empty_proposals >= 2 and turn < self.cfg.max_turns:
+                await self._revise(run)
+                return result
+        else:
+            self._empty_proposals = 0
         if run and run.completed > previous:
             self.visual_idle_turns = 0
             return result
@@ -872,6 +898,8 @@ class SessionBrain(Brain):
         run.record_action(self._seq_at_mutation)
         if self.cfg.visual_limit is not None:
             self.last_visual = self._last_mutating_cmd.verb, self._last_mutating_cmd.args
+            if run.milestones and not self._revision_attempted:
+                self._prior_inputs.append(self.last_visual)
             frame = await self.ring.wait_for(
                 lambda f: (
                     f.seq > self._seq_at_mutation and shows_after(f, self._last_dispatch_t, self._last_posted_client_t)
@@ -923,6 +951,21 @@ class SessionBrain(Brain):
                     self.feedback.append("No actions left. Only reply done if complete, otherwise say what is missing.")
         return result
 
+    async def _revise(self, run: Execution) -> None:
+        self._revision_attempted = True
+        try:
+            revision = await request_revision(run, planner_model(self.provider.name))
+            if self._stopping():
+                return
+            run.revise_remaining(revision.steps)
+        except Exception:
+            self.killswitch.trigger("Hermes nu a putut revizui pașii rămași în limitele cererii.")
+            return
+        self.visual_idle_turns = 0
+        self.feedback.append("The remaining goals were revised. Recheck the screen and never redo earlier inputs.")
+        self.visual_log(f"Hermes revised remaining plan · {run.completed} completed · {run.remaining} actions left")
+        await self._publish_plan()
+
     async def _publish_plan(self):
         if "visual.plan" not in self.executor.s.capabilities:
             return
@@ -931,15 +974,22 @@ class SessionBrain(Brain):
             "visual.plan", steps=list(run.steps) if run else [], completed=run.completed if run else 0
         )
 
-    async def _run(self, task):
+    async def _verify_result(self, result: RunResult) -> None:
         # Keep the acting lock through the final client check. No planner
         # retry, even if an action was accepted but its effect is uncertain.
-        result = await super()._run(task)
         if self.visual_verify and result.status in {"done", "asked"}:
             if result.status != "done" or not self.visual_count or not await self.executor.s.verify_visual(self):
                 result.status = "unverified"
                 result.error = "AT-SPI nu a confirmat rezultatul comenzii."
-        return result
+        request = self.element_request
+        if request and request.checks and result.status in {"done", "asked"}:
+            if request.passed != len(request.checks) or result.status == "asked":
+                result.status = "unverified"
+                result.error = f"verified {request.passed}/{len(request.checks)} requested checks"
+            else:
+                await self.executor.s.emit(
+                    "say", text=f"Verificări confirmate în aplicație: {request.passed}/{len(request.checks)}."
+                )
 
     async def run(self, task):
         if self.cfg.visual_limit is not None:
@@ -974,14 +1024,6 @@ class SessionBrain(Brain):
         result = await super().run(task)
         await self.report_updates()
         request = self.element_request
-        if request and request.checks and result.status in {"done", "asked"}:
-            if request.passed != len(request.checks) or result.status == "asked":
-                result.status = "unverified"
-                result.error = f"verified {request.passed}/{len(request.checks)} requested checks"
-            else:
-                await self.executor.s.emit(
-                    "say", text=f"Verificări confirmate în aplicație: {request.passed}/{len(request.checks)}."
-                )
         if self.execution and result.status == "done":
             source: EvidenceSource = "model"
             if self.visual_verify or (request and request.checks):

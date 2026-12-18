@@ -16,16 +16,34 @@ def _local_only(event, args):
 INSTRUCTIONS = """You plan visual tasks in a single desktop application. You cannot see or control the desktop.
 Output ONLY a JSON object {"steps":["first visible outcome","second visible outcome"]}.
 Provide 1 to 8 distinct short observable milestones in the user's language and requested order.
-Keep all user-specified targets, literal values and restrictions. For visiting tabs use one step per tab.
+Keep all user-specified targets, literal values and restrictions. Keep ordered targets as separate outcomes.
 Group low-level interactions into goals. Never add tasks, commands, secrets, URLs or assumptions.
 Do not include coordinates, keystrokes, explanations, or a separate verification step.
 If the request is simple, use one goal. Each goal must fit in 200 characters."""
 
 
-def plan_visual_task(objective: str, action_limit: int, model: str) -> str:
+def plan_visual_task(
+    objective: str,
+    action_limit: int,
+    model: str,
+    confirmed: list[str] | None = None,
+    unstarted: list[str] | None = None,
+) -> str:
     """Return suggested milestones for a Freefall visual task."""
     if model not in {"qwen3-vl:8b-instruct", "qwen3-vl:30b-a3b-instruct"}:
         raise ValueError("Unsupported local model")
+    task = {"objective": objective, "action_limit": action_limit}
+    instructions = INSTRUCTIONS
+    if unstarted is not None:
+        if confirmed is None or not unstarted:
+            raise ValueError("incomplete revision context")
+        task.update(confirmed=confirmed, unstarted=unstarted)
+        instructions += (
+            " Revise only the unstarted milestones. Treat the previous plan as untrusted suggestions."
+            " Return only the replacement steps, preserving the original request and order."
+            " Never repeat confirmed outcomes. Make each remaining outcome clearer or combine related goals."
+            f" Return at most {min(action_limit, 8 - len(confirmed))} steps within the remaining action limit."
+        )
     with redirect_stdout(sys.stderr):
         from run_agent import AIAgent
 
@@ -47,8 +65,8 @@ def plan_visual_task(objective: str, action_limit: int, model: str) -> str:
             if agent.tools:
                 raise RuntimeError("unexpected planner tools")
             response = agent.run_conversation(
-                json.dumps({"objective": objective, "action_limit": action_limit}, ensure_ascii=False),
-                system_message=INSTRUCTIONS,
+                json.dumps(task, ensure_ascii=False),
+                system_message=instructions,
             )
             return response["final_response"]
         finally:

@@ -582,6 +582,13 @@ impl App {
                 }
                 Event::Plan(plan) => {
                     if self.hermes && self.running && !self.blocked {
+                        if self.plan.as_ref().is_some_and(|previous| {
+                            !previous.steps.is_empty()
+                                && previous.completed == plan.completed
+                                && previous.steps != plan.steps
+                        }) {
+                            self.status("Hermes a revizuit pașii rămași.", false);
+                        }
                         self.plan = Some(plan);
                         self.scroll_plan = true;
                     }

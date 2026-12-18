@@ -2395,6 +2395,9 @@ class Brain:
         Guide); AgentActing when another run holds it."""
         return acting() if not self.cfg.dry_run and not self.cfg.guide else nullcontext()
 
+    async def _verify_result(self, result: RunResult) -> None:
+        """Allow the session to check the outcome before logging it and releasing the acting lock."""
+
     async def _run(self, task: str) -> RunResult:
         self.task = task
         start = self.clock.now()
@@ -2632,6 +2635,7 @@ class Brain:
         result.timings = self.timings
         for t in self.timings:
             self._log("timing", **t.to_dict())
+        await self._verify_result(result)
         self._log(
             "run_done",
             status=result.status,

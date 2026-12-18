@@ -207,3 +207,119 @@ def test_legacy_client_runs_without_plan_events(visual, monkeypatch):
             assert "visual.plan" not in emitted
 
     asyncio.run(run())
+
+
+def test_revise_only_untouched_suffix_then_verify_without_repeating_prefix(visual, monkeypatch):
+    from test_settle_race import frame
+
+    visual.scripts = [
+        "click 24 24",
+        "click 32 24",
+        'done "1: Tab 5 active"',
+        "I am looking.",
+        "I cannot find a control.",
+        "click 24 24",
+        "click 55 24",
+        'done "2: Tab 6 active"',
+    ]
+    revisions = []
+
+    async def plan(*args):
+        return VisualPlan(tuple(STEPS))
+
+    monkeypatch.setattr("freefall.server.dispatch.request_plan", plan)
+
+    async def revise(run, model):
+        revisions.append((run.completed, run.remaining))
+        assert run.current == STEPS[1] and run.objective == TASK
+        return VisualPlan(("Tabul 6 este activ",))
+
+    monkeypatch.setattr("freefall.server.dispatch.request_revision", revise)
+
+    async def run():
+        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan", "visual.verify"]) as (
+            ws,
+            session,
+        ):
+            session.cfg.provider = "ollama:fixture"
+            await send(ws, "input.text.append", text=TASK, visual_action_limit=3, visual_verify=True)
+            await browser_step(ws, "click 24 24", 0)
+            await browser_step(ws, "click 32 24", 1)
+            await until(ws, "visual.plan", completed=1, steps=STEPS)
+            await until(ws, "visual.plan", completed=1, steps=[STEPS[0], "Tabul 6 este activ"])
+            execution = session.planning.execution
+            assert execution.remaining == 1
+            await browser_step(ws, "click 55 24", 2)
+            (done,) = (await until(ws, "computer.commands"))["cmds"]
+            await ack(ws, done)
+            req = await until(ws, "visual.verify")
+            assert execution.completed == 1 and execution.remaining == 0
+            await frame(ws, 21, 4.0, "blue", captured=4.0)
+            await send(ws, "visual.verified", **req, matched=True, frame_seq=21)
+            await until(ws, "visual.plan", completed=2)
+            await until(ws, "task.updated", state="done")
+            assert execution.results == (StepResult(2, "model"), StepResult(1, "accessibility"))
+            assert len(session.acted) == 3 and revisions == [(1, 1)]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("reason", ["input", "invalid", "no_second_revision", "evidence"])
+def test_revision_stops_on_uncertainty_or_exhaustion(visual, monkeypatch, reason):
+    visual.scripts = {
+        "input": ["click 24 24", "I am looking."],
+        "evidence": ['done "missing number"', "I am looking."],
+        "invalid": ["I am looking."],
+        "no_second_revision": ["I am looking."],
+    }[reason]
+    revisions = []
+
+    async def revise(run, model):
+        revisions.append(run.completed)
+        if reason == "invalid":
+            raise ValueError("private message")
+        return VisualPlan(("First goal", "Second goal"))
+
+    monkeypatch.setattr("freefall.server.dispatch.request_revision", revise)
+
+    async def run():
+        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
+            session.cfg.provider = "ollama:fixture"
+            await send(ws, "input.text.append", text=TASK, visual_action_limit=2)
+            if reason == "input":
+                await browser_step(ws, "click 24 24", 0)
+            error = await until(ws, "error")
+            assert "private message" not in error["message"]
+            await until(ws, "task.updated", state="stopped")
+            assert len(session.acted) == int(reason == "input")
+            assert revisions == ([] if reason in ("input", "evidence") else [0])
+
+    asyncio.run(run())
+
+
+def test_cancel_during_revision(visual, monkeypatch):
+    visual.scripts = ["I am looking."]
+    waiting = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def revise(*args):
+        waiting.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr("freefall.server.dispatch.request_revision", revise)
+
+    async def run():
+        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
+            session.cfg.provider = "ollama:fixture"
+            await send(ws, "input.text.append", text=TASK, visual_action_limit=2)
+            await asyncio.wait_for(waiting.wait(), 2)
+            execution = session.planning.execution
+            await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])
+            await until(ws, "task.updated", state="stopped")
+            assert cancelled.is_set() and not session.acted and not session.pending
+            assert execution.steps == tuple(STEPS) and execution.remaining == 2
+
+    asyncio.run(run())

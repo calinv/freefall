@@ -67,6 +67,24 @@ def planner_model(visual_provider: str) -> str:
 
 
 async def request_plan(task: str, limit: int, model: str) -> VisualPlan:
+    return await _request({"objective": task, "action_limit": limit, "model": model})
+
+
+async def request_revision(run: Execution, model: str) -> VisualPlan:
+    if not run.can_revise:
+        raise ValueError("cannot revise this execution")
+    return await _request(
+        {
+            "objective": run.objective,
+            "action_limit": run.remaining,
+            "model": model,
+            "confirmed": list(run.steps[: run.completed]),
+            "unstarted": list(run.steps[run.completed :]),
+        }
+    )
+
+
+async def _request(arguments: dict[str, object]) -> VisualPlan:
     from mcp import ClientSession, StdioServerParameters, stdio_client
 
     python = Path(os.getenv("FREEFALL_HERMES_PYTHON", ".scratch/hermes-venv/bin/python")).absolute()
@@ -81,9 +99,7 @@ async def request_plan(task: str, limit: int, model: str) -> VisualPlan:
             )
             async with stdio_client(params, errlog=errors) as streams, ClientSession(*streams) as client:
                 await client.initialize()
-                result = await client.call_tool(
-                    "plan_visual_task", {"objective": task, "action_limit": limit, "model": model}
-                )
+                result = await client.call_tool("plan_visual_task", arguments)
     if result.isError or len(result.content) != 1 or result.content[0].type != "text":
         raise ValueError("Hermes planning failed")
     return VisualPlan.parse(result.content[0].text)
