@@ -21,7 +21,7 @@ from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.execution import EvidenceSource, Execution
 from ..tasks.routines import Recording
 from ..capture.ring import shows_after
-from .interactive import ElementRequest, InputPolicy, input_policy
+from .interactive import ElementRequest, InputPolicy, PointerOnly, input_policy
 from .visual_plan import accepts_evidence, milestone_hint, planner_model, request_plan, request_revision
 
 
@@ -580,7 +580,9 @@ class SessionBrain(Brain):
                 reason = "tail" if self._discard_tail else self.policy.reason if outside_policy else "unsupported"
                 await self._trace(cmd, timing, frame, reason=reason)
                 if not self._discard_tail:
-                    self._visual_skip = "blocked by request constraint" if outside_policy else "unsupported command"
+                    self._visual_skip = (
+                        f"blocked by request constraint ({cmd.verb})" if outside_policy else "unsupported command"
+                    )
                     self.feedback.append(
                         "Remaining lines skipped. Replan from the current screenshot using one action."
                     )
@@ -914,6 +916,12 @@ class SessionBrain(Brain):
                     f"visual turn {turn} · {self.visual_count}/{self.cfg.visual_limit} "
                     f"{self._last_mutating_cmd.verb} · frame #{frame.seq}"
                 )
+                if isinstance(self.policy, PointerOnly) and self.policy.finish_on_move:
+                    # The client acknowledged the sole permitted action. A
+                    # fresh frame can omit the cursor entirely. Replanning
+                    # cannot establish whether the chosen point was correct.
+                    self._done_summary = "Pointer move acknowledged. Target identity not verified."
+                    return result
                 if run.milestones:
                     self.feedback.append(
                         "One action ran. Inspect the new screenshot for evidence of the current milestone."
@@ -1028,7 +1036,10 @@ class SessionBrain(Brain):
             source: EvidenceSource = "model"
             if self.visual_verify or (request and request.checks):
                 source = "accessibility"
-            elif request and request.limit == 1 and self.execution.actions == 1:
+            elif self.execution.actions == 1 and (
+                (request and request.limit == 1)
+                or (isinstance(self.policy, PointerOnly) and self.policy.finish_on_move)
+            ):
                 source = "acknowledgement"
             self.execution.complete_step(source)
             if milestones:

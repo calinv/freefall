@@ -21,3 +21,9 @@ Am revizuit împreună bugetul cererii și permisiunile adaptorului. Brain păst
 - **Cadre și întreruperi.** O secvență mai mare putea indica o captură veche. Cerem un timp de captură ulterior cadrului de referință și inputului. Clientul reverifică termenul și preluarea controlului după citirea AT-SPI. Răspunsurile expirate, duplicate sau cu un identificator greșit nu pot confirma pasul.
 - **Repetări.** După revizuire, Brain blochează și reluarea exactă a primei acțiuni dintr-un pas care a trimis mai multe comenzi. Anularea în timpul planificării păstrează bugetul consumat. O verificare nereușită nu pornește replanificarea. Rămâne posibil ca modelul să propună o acțiune echivalentă la alte coordonate.
 - **Probe.** 554 teste Python și 226 teste Rust trecute, cinci verificări GTK și proba de integrare în Xvfb, șase probe Hermes cu Qwen 8B local. Cinci folosesc imagini sintetice, iar una verifică doar revizuirea obiectivelor rămase. Compilarea desktop Linux, Clippy și Ruff au trecut. Rămân [probele manuale pe KDE](../test-desktop-kde.md) și compilarea nativă pe macOS.
+
+## Prima probă în Firefox · mutare fără clic
+
+Clientul a confirmat mutarea și a trimis un cadru nou. Brain a mai cerut trei decizii, toate blocate de restricția de input. Cererea simplă de mutare se încheie acum după confirmarea clientului și o captură proaspătă, chiar când cursorul nu apare în imagine. Aceasta confirmă deplasarea raportată de client. Identificarea butonului de către model trebuie în continuare verificată separat.
+
+Testele acoperă o mutare refuzată, lipsa unui cadru nou, o întrebare suplimentară și următorul clic într-o cerere separată. Qwen 8B a ales un punct din interiorul butonului Plus într-o probă cu două butoane sintetice și imagine identică înainte și după mutare.

@@ -208,9 +208,11 @@ class BrowserNavigation:
         )
 
 
+@dataclass(frozen=True)
 class PointerOnly:
     """An explicit move cannot authorize a button press, typing or a second move."""
 
+    finish_on_move: bool
     reason = "unsupported"
     minimum_actions = 1
 
@@ -221,7 +223,9 @@ class PointerOnly:
         return cmd.verb in {"inspect", "say", "done"} or (count == 0 and cmd.verb == "move")
 
     def hint(self, count: int) -> str:
-        return "Only inspect or reply now." if count else "Hover only. Use move X Y once, then done. No clicks or keys."
+        if count:
+            return "The cursor already moved. Only inspect or reply now."
+        return "Hover only. Use move X Y once. No clicks or keys. If the target is unclear, ask with say."
 
 
 InputPolicy = PointerOnly | BrowserNavigation
@@ -232,10 +236,14 @@ def input_policy(text: str, *, browser: bool) -> InputPolicy | None:
     if re.match(
         r"^(?:mut[ăa]|du|deplaseaz[ăa]|move|hover)\s+(?:(?:doar|the)\s+)?(?:cursor|mouse|pointer)", text.strip(), re.I
     ):
-        if re.search(
-            r"\b(?:f[ăa]r[ăa] (?:s[ăa] dai )?clic[k]?|without clicking|no click)\b", text, re.I
-        ) or not re.search(r"\b(?:[sș]i|apoi|and|then|click|clic|apas[ăa])\b|[,;]", text, re.I):
-            return PointerOnly()
+        # A no-click constraint can also accompany a follow-up question.
+        # Keep the constraint, but let the planner answer that question.
+        move, no_click = re.subn(
+            r"(?:,\s*)?\b(?:f[ăa]r[ăa] (?:s[ăa] dai )?clic[k]?|without clicking|no click)\b", "", text, flags=re.I
+        )
+        single = not re.search(r"\b(?:[sș]i|apoi|and|then|click|clic|apas[ăa])\b|[,;]", move, re.I)
+        if no_click or single:
+            return PointerOnly(finish_on_move=single and not re.search(r"\?|[.!]\s+\S", move))
     return BrowserNavigation.parse(text) if browser else None
 
 

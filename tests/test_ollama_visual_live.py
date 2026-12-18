@@ -1,4 +1,4 @@
-"""Opt-in local model comparison. Only a synthetic tab bar is ever observed or clicked."""
+"""Opt-in local model comparison. Only synthetic controls are observed or acted on."""
 
 import asyncio
 import io
@@ -13,7 +13,7 @@ from brain_host import as_brain_host
 from freefall.providers.openai_compatible import OpenAICompatibleProvider
 from freefall.server.visual_plan import request_plan, request_revision
 from freefall.tasks.execution import Execution
-from test_interactive_agent import VISUAL
+from test_interactive_agent import HOVER_PLUS, VISUAL
 from test_server import HEADER, ack, client, send
 
 pytestmark = pytest.mark.skipif(os.getenv("FREEFALL_TEST_OLLAMA") != "1", reason="requires local Ollama and Hermes")
@@ -139,5 +139,53 @@ def test_tab_order(monkeypatch, mode, order, local_model):
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_hover_plus_without_visible_cursor(monkeypatch, local_model):
+    """The next capture may have identical pixels when the cursor is not composited."""
+    as_brain_host(monkeypatch, "linux")
+    monkeypatch.setenv("FREEFALL_HERMES", "0")
+    monkeypatch.setenv("FREEFALL_QWEN_TOOLS", "1")
+    model = OpenAICompatibleProvider(local_model, None, "http://127.0.0.1:11434/v1", vendor="ollama", think_off=True)
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
+    image = Image.new("RGB", (960, 480), "white")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.truetype("DejaVuSans.ttf", 24)
+    for x, label in [(300, "Plus"), (500, "Minus")]:
+        draw.rectangle([x, 180, x + 120, 240], fill="#235cce")
+        draw.text((x + 60, 210), label, font=font, fill="white", anchor="mm")
+    buf = io.BytesIO()
+    image.save(buf, "JPEG")
+
+    async def run():
+        async with client(**VISUAL, confirmations=False) as (ws, session):
+            session.cfg.provider = model.name
+            session.cfg.decider = "local"
+            session.cfg.stt_language = "ro"
+
+            async def show(seq):
+                await ws.send(HEADER.pack(1, float(seq), seq) + buf.getvalue())
+                await send(ws, "media.frame.meta", seq=seq, display=7, captured=float(seq))
+
+            await show(18)
+            await send(ws, "input.text.append", text=HOVER_PLUS, visual_browser=True, visual_action_limit=6)
+            async with asyncio.timeout(60):
+                while True:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    assert kind not in ("error", "confirm.request"), data
+                    if kind == "computer.commands":
+                        (cmd,) = data["cmds"]
+                        verb, x, y = cmd["line"].split()
+                        assert verb == "move" and 300 <= int(x) <= 420 and 180 <= int(y) <= 240
+                        assert cmd["seq"] == 18
+                        await ack(ws, cmd)
+                        await show(19)
+                    if kind == "task.updated" and data["state"] in ("done", "stopped"):
+                        assert data["state"] == "done"
+                        assert [verb for _, verb, _ in session.acted] == ["move"]
+                        return
 
     asyncio.run(run())

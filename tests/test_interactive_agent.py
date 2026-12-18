@@ -443,12 +443,95 @@ def test_visual_hover_rejects_even_a_first_click(planner):
             await send(ws, "input.text.append", text="Mută doar cursorul pe buton fără click", visual_action_limit=6)
             (move,) = (await until(ws, "computer.commands"))["cmds"]
             assert move["line"] == "move 24 30"
+            execution = session.planning.execution
             await ack(ws, move)
             await frame(ws, 18, 1.5, "red", captured=1.5)
+            await until(ws, "task.updated", state="done")
+            assert execution.results == (StepResult(1, "acknowledgement"),)
+            assert len(planner.calls) == 2
+            assert [v for _, v, _ in session.acted] == ["move"]
+
+    asyncio.run(run())
+
+
+HOVER_PLUS = "muta cursorul in centrul butonului Plus fara clic"
+
+
+def test_hover_with_followup_keeps_the_no_click_constraint(planner):
+    planner.scripts = ["move 26 18", "click 26 18", 'done "Tooltip visible"']
+
+    async def run():
+        async with client(**VISUAL) as (ws, session):
+            session.cfg.provider = "ollama:fixture"
+            text = "Mută cursorul pe buton, fără clic, apoi verifică dacă apare un indiciu."
+            await send(ws, "input.text.append", text=text, visual_action_limit=6)
+            await browser_step(ws, "move 26 18", 0)
             (done,) = (await until(ws, "computer.commands"))["cmds"]
+            assert done["line"] == 'done "Tooltip visible"'
             await ack(ws, done)
             await until(ws, "task.updated", state="done")
             assert [v for _, v, _ in session.acted] == ["move"]
+            assert len(planner.calls) == 3
+
+    asyncio.run(run())
+
+
+def test_visual_browser_hover_finishes_before_replanning_and_allows_next_click(planner):
+    planner.scripts = ["move 26 18\nmove 26 18\nclick 26 18\n", "click 26 18\n", 'done "clicked"\n']
+
+    async def run():
+        async with client(**VISUAL) as (ws, session):
+            session.cfg.provider = "ollama:fixture"
+            await send(ws, "input.text.append", text=HOVER_PLUS, visual_action_limit=6, visual_browser=True)
+            (move,) = (await until(ws, "computer.commands"))["cmds"]
+            assert move["line"] == "move 26 18"
+            execution = session.planning.execution
+            await ack(ws, move)
+            await frame(ws, 18, 1.5, "red", captured=1.5)
+            await until(ws, "task.updated", state="done")
+            assert execution.results == (StepResult(1, "acknowledgement"),)
+            assert len(planner.calls) == 1
+            assert [v for _, v, _ in session.acted] == ["move"]
+
+            await send(ws, "input.text.append", text="Apasă Plus", visual_action_limit=6)
+            (click,) = (await until(ws, "computer.commands"))["cmds"]
+            assert click["line"] == "click 26 18" and click["seq"] == 18
+            next_execution = session.planning.execution
+            await ack(ws, click)
+            await frame(ws, 19, 2.0, "blue", captured=2.0)
+            (done,) = (await until(ws, "computer.commands"))["cmds"]
+            assert done["line"].startswith("done")
+            await ack(ws, done)
+            await until(ws, "task.updated", state="done")
+            assert next_execution.results == (StepResult(1, "model"),)
+            assert len(planner.calls) == 3
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("ok", [False, True], ids=["failed-move", "no-fresh-frame"])
+def test_visual_hover_requires_success_and_fresh_frame(planner, monkeypatch, ok):
+    planner.scripts = ["move 26 18\n"]
+
+    async def run():
+        async with client(**VISUAL) as (ws, session):
+            session.cfg.provider = "ollama:fixture"
+            await send(ws, "input.text.append", text=HOVER_PLUS, visual_action_limit=6, visual_browser=True)
+            (move,) = (await until(ws, "computer.commands"))["cmds"]
+            assert move["line"] == "move 26 18"
+            execution = session.planning.execution
+            wait = session.ring.wait_for
+
+            async def short_wait(predicate, timeout):
+                return await wait(predicate, min(timeout, 0.1))
+
+            monkeypatch.setattr(session.ring, "wait_for", short_wait)
+            await ack(ws, move, ok=ok)
+            if not ok:
+                await frame(ws, 18, 1.5, "red", captured=1.5)
+            await until(ws, "task.updated", state="stopped")
+            assert execution.results == ()
+            assert len(planner.calls) == 1
 
     asyncio.run(run())
 
