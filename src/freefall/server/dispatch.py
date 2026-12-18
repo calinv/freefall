@@ -21,7 +21,7 @@ from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.execution import EvidenceSource, Execution
 from ..tasks.routines import Recording
 from ..capture.ring import shows_after
-from .interactive import ElementRequest, InputPolicy, PointerOnly, input_policy
+from .interactive import ElementRequest, FieldEntry, InputPolicy, PointerOnly, input_policy
 from .visual_plan import accepts_evidence, milestone_hint, planner_model, request_plan, request_revision
 
 
@@ -584,7 +584,9 @@ class SessionBrain(Brain):
                         f"blocked by request constraint ({cmd.verb})" if outside_policy else "unsupported command"
                     )
                     self.feedback.append(
-                        "Remaining lines skipped. Replan from the current screenshot using one action."
+                        "Nothing was sent. " + self.policy.hint(self.visual_count)
+                        if outside_policy
+                        else "Remaining lines skipped. Replan from the current screenshot using one action."
                     )
                 self._discard_tail = True
                 return
@@ -921,6 +923,15 @@ class SessionBrain(Brain):
                     # fresh frame can omit the cursor entirely. Replanning
                     # cannot establish whether the chosen point was correct.
                     self._done_summary = "Pointer move acknowledged. Target identity not verified."
+                    return result
+                if isinstance(self.policy, FieldEntry):
+                    # The normal settle check covers clicks, but a successful
+                    # keyboard post to a non-editable control can be a no-op.
+                    if self._last_mutating_cmd.verb == "type" and not self.visual_verify:
+                        if await self.screen_moved() is not True:
+                            self.killswitch.trigger(
+                                "După tastare nu s-a observat nicio schimbare. Verifică valoarea din câmp."
+                            )
                     return result
                 if run.milestones:
                     self.feedback.append(

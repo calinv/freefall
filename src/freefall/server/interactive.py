@@ -228,7 +228,73 @@ class PointerOnly:
         return "Hover only. Use move X Y once. No clicks or keys. If the target is unclear, ask with say."
 
 
-InputPolicy = PointerOnly | BrowserNavigation
+@dataclass(frozen=True)
+class FieldEntry:
+    """A literal for one named field, with a separate visual focus turn."""
+
+    text: str
+    label: str
+    minimum_actions = 2
+    reason = "unsupported"
+
+    @classmethod
+    def parse(cls, task: str) -> FieldEntry | None:
+        # Constrain only unambiguous single-field instructions. Keep composed
+        # tasks with the normal planner, including requests to submit a form.
+        match = re.fullmatch(
+            r"(?:scrie|introdu|tasteaz[ăa])\s+(?:textul\s+)?(\S.*?)\s+[îi]n\s+c[âa]mpul\s+(\S.*)"
+            r"|(?:type|enter|write)\s+(\S.*?)\s+(?:in|into)\s+(?:the\s+)?(\S.*?)\s+(?:field|textbox|text box)",
+            task.strip().rstrip(".!"),
+            re.I,
+        )
+        if not match:
+            return None
+        text, label = (match[1] or match[3]).strip(), (match[2] or match[4]).strip()
+        parts = []
+        for value in (text, label):
+            if quoted := _QUOTED.fullmatch(value):
+                value = next(v for v in quoted.groups() if v is not None)
+            elif re.search(r'[,;!?„”«»"]|[.]\s|\b(?:[sș]i|apoi|and|then)\b', value, re.I):
+                return None
+            if not value.strip() or not value.isprintable():
+                return None
+            parts.append(value)
+        if len(parts[0]) > MAX_TYPE_CHARS:
+            raise ValueError("text too long")
+        return cls(*parts)
+
+    def prepared(self, count: int) -> None:
+        return None
+
+    def permits(self, cmd: Command, count: int) -> bool:
+        if cmd.verb in {"inspect", "say"}:
+            return True
+        if count == 0:
+            return cmd.verb == "click" and cmd.args["button"] == "left" and cmd.args["count"] == 1
+        if count == 1:
+            return cmd.verb == "type" and cmd.args["text"] == self.text
+        return cmd.verb == "done"
+
+    def hint(self, count: int) -> str:
+        field = quote(self.label)
+        if count == 0:
+            return (
+                f"First focus the editable field labelled {field}. Return click X Y inside its input box, "
+                "away from its label and buttons. No typing yet. If unclear, ask with say."
+            )
+        if count == 1:
+            return (
+                f"Check the latest screenshot for focus in {field} (caret or focus outline). "
+                f"Only if the intended field is focused and empty, return type {quote(self.text)}. "
+                "Otherwise use say to ask the user. Do not click again."
+            )
+        return (
+            f"Check the new screenshot for the exact requested value inside {field}. "
+            "Use done only if it is visible there. Otherwise report uncertainty with say. Never type again."
+        )
+
+
+InputPolicy = PointerOnly | BrowserNavigation | FieldEntry
 
 
 def input_policy(text: str, *, browser: bool) -> InputPolicy | None:
@@ -244,7 +310,7 @@ def input_policy(text: str, *, browser: bool) -> InputPolicy | None:
         single = not re.search(r"\b(?:[sș]i|apoi|and|then|click|clic|apas[ăa])\b|[,;]", move, re.I)
         if no_click or single:
             return PointerOnly(finish_on_move=single and not re.search(r"\?|[.!]\s+\S", move))
-    return BrowserNavigation.parse(text) if browser else None
+    return FieldEntry.parse(text) or (BrowserNavigation.parse(text) if browser else None)
 
 
 def visual_shortcut(text: str):

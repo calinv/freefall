@@ -253,7 +253,7 @@ All milestones share the original action limit. Stop sharing to change
 the planner. The checkbox resets when the session ends.
 
 Direct shortcuts, local window selection, constrained browser navigation,
-and hover-only requests keep their existing execution paths.
+single-field text entry and hover-only requests keep their existing execution paths.
 Other visual requests start with a plan of up to eight milestones. If planning
 fails, Freefall stops the request before posting input. It never grants
 Hermes access to the general Freefall MCP server.
