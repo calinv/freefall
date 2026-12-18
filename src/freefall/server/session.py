@@ -43,6 +43,7 @@ from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
 from .command_log import log_command
+from .conditional import ConditionalInput
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from .interactive import ElementRequest, visual_shortcut
 from . import routines
@@ -299,6 +300,7 @@ class Session:
         # MCP reports them as needing input, not completed.
         self.asked = set()
         self.state = {}
+        self.conditional_inputs: dict[bytes, ConditionalInput] = {}
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.

@@ -23,6 +23,8 @@ Așteaptă încheierea fiecărei comenzi înainte de următoarea. Verifică rezu
 | Spotify, în redare | Dacă se redă muzică, pune-o pe pauză. | Poziția piesei se oprește. Verifică în Debug că s-a executat o singură acțiune, chiar dacă sunt vizibile două butoane de pauză. |
 | Spotify, în pauză | Dacă se redă muzică, pune-o pe pauză. | Niciun clic și nicio apăsare de tastă. Poziția piesei rămâne fixă. |
 
+Pentru proba cu două butoane, repetă aceeași cerere în aceeași sesiune, inclusiv cu un punct în plus la final. Compară ambele pictograme în captura **După acțiune** și în prima captură a cererii următoare. În terminal, `visual source` arată vârsta cadrului PipeWire în milisecunde. `reused=true` indică același eșantion ca la trimiterea anterioară. Pe un ecran static este posibil să nu apară cadre noi. Dacă modelul propune o nouă apăsare fără ca primul buton să fi revenit la starea inițială, așteaptă-te la un rezultat neconfirmat fără clic.
+
 Înaintea probelor Spotify selectează fereastra lui din lista Freefall, fără **Stop**. Partajarea trebuie să rămână activă. Poți folosi **Pas cu pas** pentru a verifica poziția înainte de clic. Dacă propunerea este greșită, refuz-o. Un refuz trebuie să permită o nouă comandă.
 
 ## Probe opționale

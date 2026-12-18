@@ -208,9 +208,14 @@ disable them”, Brain allows at most one left click or key command across
 all visible controls. Qwen first compares the action offered by the
 visible control with the requested action in a separate read-only turn.
 Ambiguous comparisons stop the request without input. Command-only
-providers evaluate the condition in the planner. After input the model
+providers evaluate the condition in the planner. Local Ollama also reads
+a magnified crop of the proposed click target without seeing the request.
+An ambiguous target or a keyboard shortcut without a visible target stops
+the request. After input the model
 can only report the result or ask for help. The next request receives
-the normal action budget.
+the normal action budget. Repeating the same condition in this session
+requires evidence that the original control changed and returned to its
+initial appearance. Moving the window can prevent this comparison.
 
 `Minimizează fereastra Kate` and `Minimizează fereastra` use KWin to
 minimize a named or selected window and check its state. This works

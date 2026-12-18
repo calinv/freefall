@@ -28,7 +28,13 @@ Două butoane diferite pot controla aceeași stare. Pentru cererile vizuale simp
 
 Cu Qwen, Brain cere mai întâi modelului o comparație între acțiunea oferită de pictogramă și cea cerută. Această etapă consumă o tură și nu poate trimite comenzi. Dacă butonul oferă deja acțiunea inversă, Brain lasă starea intactă. O comparație ambiguă, contradictorie sau incompletă oprește cererea fără input. Furnizorii care emit exclusiv comenzi fac evaluarea inițială în turul de planificare.
 
+Înainte de clic, cu Ollama local, același model primește separat un decupaj mărit din jurul punctului propus. Nu primește textul cererii și nici răspunsul anterior. Brain compară acțiunea identificată pe buton cu cea cerută și oprește cererea dacă diferă. O scurtătură fără țintă vizibilă nu trece de această verificare.
+
 După input, Brain cere o imagine nouă și acceptă numai răspunsul final sau o întrebare. O imagine neschimbată în modul vizual sau două propuneri inutilizabile la verificare duc la un rezultat neconfirmat. O schimbare în altă parte a imaginii poate induce modelul în eroare. Limita de input rămâne valabilă chiar și atunci.
+
+În aceeași sesiune, Brain compară până la 32 de cereri condiționale distincte prin amprente SHA-256. Ignoră majusculele, diacriticele, spațiile redundante și punctuația finală uzuală. Un nou clic pentru aceeași cerere necesită dovezi că zona de 32 × 32 de pixeli din jurul primului clic s-a schimbat după input și a revenit la aspectul inițial. Regula se aplică și când modelul alege alt buton. Pentru taste fără coordonate verificarea folosește întreaga imagine. Acest istoric păstrează doar amprente și metadate în memorie. Mutarea ferestrei, animațiile sau schimbarea monitorului pot duce la un refuz prudent. Reformulările diferite pot fi tratate ca cereri noi.
+
+Pe Wayland, clientul marchează momentul preluării fiecărui cadru din PipeWire. După o acțiune vizuală care poate modifica aplicația, clientul ignoră cadrele primite înainte de terminarea inputului, inclusiv la următoarea cerere. O simplă deplasare a cursorului poate lăsa imaginea statică. Jurnalul din terminal arată vârsta cadrului și dacă este același eșantion ca la trimiterea anterioară. Timpul măsurat indică primirea în client, fără a garanta că aplicația a terminat redesenarea.
 
 ## Scriere într-un câmp numit
 

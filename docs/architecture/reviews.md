@@ -43,3 +43,11 @@ Am revizuit împreună cele două [reguli de execuție](execution.md). Scrierea 
 În prima probă cu un player simulat aflat deja în pauză, Qwen 8B a propus uneori un clic. Am separat citirea pictogramelor de alegerea acțiunii. Am verificat din nou ambele stări inițiale, inclusiv cazul cu două butoane care reflectă aceeași stare. Pentru furnizorii care emit doar comenzi, am testat cu un model simulat că limita se păstrează și fără citirea separată.
 
 Au trecut 595 de teste automate și nouă probe cu Qwen 8B local. Rămân de verificat pe [desktopul KDE](../test-desktop-kde.md) recunoașterea pictogramelor reale și focusul indicat de Firefox. O schimbare vizibilă în altă zonă poate induce în eroare verificarea vizuală.
+
+## Verificarea între cereri și prospețimea capturii Wayland
+
+La repetarea aceleiași cereri în pauză, modelul a raportat pe rând `same` și `opposite` în două probe. În prima a apăsat celălalt buton. Numărul cadrului identifica trimiterea, iar jurnalul vechi nu arăta dacă PipeWire furnizase un eșantion nou. Am revizuit împreună confirmarea vizuală și sursa cadrelor.
+
+- **Brain.** Simularea unei clasificări greșite a reprodus al doilea clic chiar și când se schimbase doar punctuația. Acum Brain verifică zona primului clic înainte de a permite repetarea. Cu Ollama local verifică și pictograma mărită înainte de input. Un refuz explicit în modul Pas cu pas permite o nouă încercare.
+- **Client.** Un eșantion dinaintea clicului nu mai poate servi drept cadru de după clic. Testul Rust acoperă trecerea la următoarea cerere și acceptarea unui eșantion nou cu pixeli identici.
+- **Probe.** Au trecut 606 teste Python, 223 de teste Rust și două probe cu Qwen 8B pe un player simulat. Într-una, butonul secundar a rămas intenționat în starea veche la repetarea cererii. A rămas un singur clic executat. Validarea pe Spotify real cu această versiune rămâne deschisă.

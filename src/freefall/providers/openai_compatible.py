@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+from copy import copy
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
 
@@ -71,6 +72,12 @@ class OpenAICompatibleProvider:
         self.base_url = base_url
         self.timing = StreamTiming()
         self.coordinate_space = model_space(model)
+
+    def target_reader(self):
+        """A separate stream on the same local model, with independent timing."""
+        if self.vendor == "ollama" and _is_loopback(urlsplit(self.base_url).hostname):
+            return copy(self)
+        return None
 
     def headers(self) -> dict[str, str]:
         h = {"content-type": "application/json"}

@@ -21,6 +21,7 @@ from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.execution import EvidenceSource, Execution
 from ..tasks.routines import Recording
 from ..capture.ring import shows_after
+from .conditional import ConditionalInput, check_target, request_key
 from .interactive import ConditionalAction, ElementRequest, FieldEntry, InputPolicy, PointerOnly, input_policy
 from .visual_plan import accepts_evidence, milestone_hint, planner_model, request_plan, request_revision
 
@@ -437,6 +438,7 @@ class SessionBrain(Brain):
         self._revision_attempted = False
         self._prior_inputs = []
         self._verification_failure = None
+        self._conditional_input = None
         if isinstance(self.executor, WireSink):
             self.executor.counts_as_action = self.counts_as_action
             self.executor.stopping = self._stopping
@@ -677,6 +679,19 @@ class SessionBrain(Brain):
         if self.refuses_long_type(cmd, timing, assessment):
             await self._trace(cmd, timing, frame, reason="limit")
             return  # too long for Windows Drive: no command id, the model splits it next turn
+        conditional = None
+        if isinstance(self.policy, ConditionalAction) and self.counts_as_action(cmd) and not self._releasing:
+            conditional = ConditionalInput.planned(frame, cmd)
+            failure = await self._check_conditional_input(conditional, frame)
+            if failure:
+                if assessment:
+                    assessment.cancel()
+                self._not_run(cmd)
+                timing.extra["skipped"] = True
+                self._verification_failure = failure
+                self.killswitch.trigger(failure)
+                await self._trace(cmd, timing, frame, reason="withdrawn")
+                return
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
         s.serial += 1
@@ -696,6 +711,16 @@ class SessionBrain(Brain):
         try:
             await super()._dispatch(cmd, timing, frame, assessment, plan)
         finally:
+            declined = timing.extra.get("error") == "visual action declined by the user"
+            if conditional and s.sent_cmd_id == cmd_id and not declined:
+                # Even an interrupted acknowledgement can hide a posted click.
+                self._conditional_input = conditional
+                history = s.conditional_inputs
+                key = request_key(self.task)
+                history.pop(key, None)
+                history[key] = conditional
+                if len(history) > 32:
+                    del history[next(iter(history))]
             if preview and s.sent_cmd_id != cmd_id:
                 # It showed where it would act but never went out (blocked,
                 # declined, stale target, repeat guard, stopped): the client
@@ -816,6 +841,28 @@ class SessionBrain(Brain):
                 await self.report(t)
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
+    async def _check_conditional_input(self, candidate, frame):
+        session = self.executor.s
+        previous = session.conditional_inputs.get(request_key(self.task))
+        if previous and not previous.restored(frame):
+            self.visual_log(f"conditional input withheld · previous control not restored · frame #{frame.seq}")
+            return "Butonul anterior nu a revenit clar la starea inițială. Nu am repetat acțiunea."
+        make_reader = getattr(self.provider, "target_reader", None)
+        reader = make_reader() if make_reader else None
+        if reader is not None:
+            if candidate.point is None:
+                return "Nu pot verifica vizual ținta scurtăturii. Nu am apăsat nicio tastă."
+            matched = await check_target(reader, frame, candidate.point, self.policy.expected)
+            self.visual_log(f"conditional target · match={matched} · frame #{frame.seq}")
+            if not matched:
+                return "Pictograma mărită nu confirmă acțiunea cerută. Nu am apăsat nimic."
+        latest = self.ring.newest()
+        if self._stopping() or session.frame_hold(frame) is not None or latest is None:
+            return "Verificarea butonului a fost întreruptă."
+        if latest is not frame and (not candidate.unchanged(latest) or (previous and not previous.restored(latest))):
+            return "Imaginea butonului s-a schimbat în timpul verificării. Nu am apăsat nimic."
+        return None
+
     @property
     def _needs_inspection(self):
         return isinstance(self.policy, ConditionalAction) and not getattr(self.provider, "commands_only", False)
@@ -829,7 +876,7 @@ class SessionBrain(Brain):
             self.killswitch.trigger("no current screenshot for condition")
             return 0, True
         try:
-            relation = await ConditionalAction.inspect(self.provider, self.task, frame, self.cfg.max_tokens)
+            relation = await self.policy.inspect(self.provider, self.task, frame, self.cfg.max_tokens)
         except Exception:
             self._model_failed = True
             raise
@@ -965,6 +1012,8 @@ class SessionBrain(Brain):
                     self._done_summary = "Pointer move acknowledged. Target identity not verified."
                     return result
                 if isinstance(self.policy, ConditionalAction):
+                    if self._conditional_input:
+                        self._conditional_input.observe(frame)
                     if not self.visual_verify and await self.screen_moved() is not True:
                         self._verification_failure = "Nu am observat o schimbare vizibilă. Nu am repetat acțiunea."
                         self.killswitch.trigger(self._verification_failure)

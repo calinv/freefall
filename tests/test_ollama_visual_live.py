@@ -191,19 +191,20 @@ def test_hover_plus_without_visible_cursor(monkeypatch, local_model):
     asyncio.run(run())
 
 
-def transport_screen(playing):
-    """Two far-apart controls reflecting the same state, with no cursor."""
+def transport_screen(playing, *, delayed=None):
+    """Large and small controls, optionally with one showing stale state."""
     image = Image.new("RGB", (960, 540), "#171717")
     draw = ImageDraw.Draw(image)
     draw.rectangle((0, 445, 960, 540), "#080808")
     draw.text((96, 110), "Mix", font=ImageFont.truetype("DejaVuSans.ttf", 52), fill="white")
-    for x, y, color in [(210, 225, "#45dc82"), (480, 485, "white")]:
-        draw.ellipse((x - 30, y - 30, x + 30, y + 30), fill=color)
-        if playing:
-            for offset in (-9, 3):
-                draw.rectangle((x + offset, y - 11, x + offset + 6, y + 11), "black")
+    for x, y, color, r in [(210, 225, "#45dc82", 30), (480, 485, "white", 16)]:
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=color)
+        h = round(r * 0.4)
+        if playing or delayed == x:
+            for offset in (-3 * h // 4, h // 4):
+                draw.rectangle((x + offset, y - h, x + offset + h // 2, y + h), "black")
         else:
-            draw.polygon([(x - 7, y - 12), (x + 12, y), (x - 7, y + 12)], "black")
+            draw.polygon([(x - h // 2, y - h), (x + h, y), (x - h // 2, y + h)], "black")
     buf = io.BytesIO()
     image.save(buf, "JPEG")
     return buf.getvalue()
@@ -225,13 +226,13 @@ def test_conditional_shared_controls(monkeypatch, local_model, playing):
             session.cfg.decider = "local"
             session.cfg.stt_language = "ro"
 
-            async def show(seq, active):
-                await ws.send(HEADER.pack(1, float(seq), seq) + transport_screen(active))
+            async def show(seq, active, delayed=None):
+                await ws.send(HEADER.pack(1, float(seq), seq) + transport_screen(active, delayed=delayed))
                 await send(ws, "media.frame.meta", seq=seq, display=7, captured=float(seq))
 
             await show(18, playing)
             await send(ws, "input.text.append", text=MUSIC, visual_action_limit=6)
-            changed = False
+            clicked = None
             async with asyncio.timeout(60):
                 while True:
                     event = json.loads(await ws.recv())
@@ -243,18 +244,42 @@ def test_conditional_shared_controls(monkeypatch, local_model, playing):
                         if line.startswith("done "):
                             await ack(ws, cmd)
                             continue
-                        assert playing and not changed, line
-                        if line != "press space":
-                            verb, x, y, button = line.split()
-                            assert verb == "click" and button == "left"
-                            assert any(
-                                (int(x) - a) ** 2 + (int(y) - b) ** 2 <= 30**2 for a, b in [(210, 225), (480, 485)]
-                            )
-                        changed = True
+                        assert playing and clicked is None, line
+                        verb, x, y, button = line.split()
+                        assert verb == "click" and button == "left"
+                        for a, b, r in [(210, 225, 30), (480, 485, 16)]:
+                            if (int(x) - a) ** 2 + (int(y) - b) ** 2 <= r**2:
+                                clicked = a
+                        assert clicked is not None, line
                         await ack(ws, cmd)
                         await show(19, False)
                     if kind == "task.updated" and data["state"] in ("done", "stopped"):
-                        assert data["state"] == "done" and changed == playing
-                        return
+                        assert data["state"] == "done" and (clicked is not None) == playing
+                        break
+
+                if playing:
+                    # The other control still offers pause. Ambiguity is
+                    # acceptable, toggling playback again is not.
+                    from test_server import until
+
+                    await until(ws, "computer.label.updated", label="Listening")
+                    await show(20, False, delayed=480 if clicked == 210 else 210)
+                    await send(ws, "input.text.append", text=MUSIC + ".", visual_action_limit=6)
+                    uncertain = False
+                    while True:
+                        event = json.loads(await ws.recv())
+                        kind, data = event["type"], event["data"]
+                        assert kind != "confirm.request"
+                        if kind == "computer.commands":
+                            (cmd,) = data["cmds"]
+                            assert cmd["line"].startswith(("done ", "say ")), cmd["line"]
+                            await ack(ws, cmd)
+                        if kind == "error":
+                            assert data["code"] == "unverified"
+                            uncertain = True
+                        if kind == "task.updated" and data["state"] in ("done", "stopped"):
+                            assert data["state"] == "done" or uncertain
+                            assert len(session.acted) == 1
+                            break
 
     asyncio.run(run())

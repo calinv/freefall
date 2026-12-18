@@ -14,6 +14,7 @@ from ..elements import ElementTable
 from ..open_links import instant_link, link_error
 from ..tasks.execution import Execution
 from ..types import Message
+from .conditional import read_only
 
 OBSERVATION_TIMEOUT = 4.0
 # Check only the user's literal expectations. A model summary, instructions in
@@ -306,8 +307,9 @@ First identify the ACTION offered by the relevant button from its icon or label.
 {"visible":"icon or label action","requested":"verb","relation":"same|opposite|unknown"}
 If several matching controls offer different actions, or you cannot tell, use unknown."""
 
-    @staticmethod
-    def relation(reply: str) -> str:
+    expected: str | None = None
+
+    def relation(self, reply: str) -> str:
         # A partial response, duplicate key, command or contradictory pair
         # of actions must never authorize keyboard or pointer input.
         try:
@@ -323,6 +325,7 @@ If several matching controls offer different actions, or you cannot tell, use un
             if {visible, requested} & {"unknown", "none", "unclear", "n/a"}:
                 return "unknown"
             if fields["relation"] == "same" and visible == requested:
+                self.expected = requested
                 return "same"
             if fields["relation"] == "opposite" and visible != requested:
                 return "opposite"
@@ -330,19 +333,10 @@ If several matching controls offer different actions, or you cannot tell, use un
             pass
         return "unknown"
 
-    @classmethod
-    async def inspect(cls, provider, task, frame, max_tokens) -> str:
-        messages = [Message("system", cls.inspection), Message("user", task)]
-        reply = ""
-        async for part in provider.stream(messages, images=[frame], max_tokens=min(max_tokens, 140)):
-            if getattr(part, "attempt", 0) or getattr(part, "offset", len(reply)) != len(reply):
-                return "unknown"
-            reply += part
-            if len(reply) > 1024:
-                return "unknown"
-        if getattr(getattr(provider, "timing", None), "truncated", False):
-            return "unknown"
-        return cls.relation(reply)
+    async def inspect(self, provider, task, frame, max_tokens) -> str:
+        messages = [Message("system", self.inspection), Message("user", task)]
+        reply = await read_only(provider, messages, frame, min(max_tokens, 140))
+        return self.relation(reply)
 
     @staticmethod
     def matches(text: str) -> bool:
