@@ -1736,6 +1736,7 @@ class Brain:
         prepared: str | None = None,
         review: bool = False,
         milestone: str | None = None,
+        confirmed_from: int = 0,
         before: Frame | None = None,
         fixed_input: bool = False,
     ) -> tuple[int, bool]:
@@ -1783,7 +1784,7 @@ class Brain:
             turn=turn,
             max_turns=self.cfg.max_turns,
             held=self.executor.held.describe(),
-            confirmed=self.confirmed,
+            confirmed=self.confirmed[confirmed_from:],
             feedback=self.feedback,
             tasks_summary="" if milestone else self.tasks.summary(),
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task

@@ -86,7 +86,9 @@ class OpenAICompatibleProvider:
     def target_reader(self):
         """A separate stream on the same local model, with independent timing."""
         if self.vendor == "ollama" and _is_loopback(urlsplit(self.base_url).hostname):
-            return copy(self)
+            reader = copy(self)
+            reader._classifying = True
+            return reader
         return None
 
     def headers(self) -> dict[str, str]:

@@ -21,7 +21,7 @@ from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.execution import EvidenceSource, Execution
 from ..tasks.routines import Recording
 from ..capture.ring import shows_after
-from .conditional import ConditionalInput, check_target, request_key
+from .conditional import ConditionalInput, check_target, read_target, request_key
 from .interactive import (
     BrowserNavigation,
     ConditionalAction,
@@ -30,8 +30,11 @@ from .interactive import (
     FixedClick,
     InputPolicy,
     PointerOnly,
+    StepInput,
+    ToggleGoal,
     identify_step_inputs,
     input_policy,
+    paired_toggles,
 )
 from .observation import focused_editor
 from .visual_plan import accepts_evidence, milestone_hint, planner_model
@@ -451,8 +454,9 @@ class SessionBrain(Brain):
         self._verification_failure = None
         self._conditional_input = None
         self._milestone_before = None
+        self._step_history_start = 0
         self._typing_pending = False
-        self._step_inputs: dict[int, FieldEntry | FixedClick] = {}
+        self._step_inputs: dict[int, StepInput] = {}
         if isinstance(self.executor, WireSink):
             self.executor.counts_as_action = self.counts_as_action
             self.executor.stopping = self._stopping
@@ -669,6 +673,20 @@ class SessionBrain(Brain):
                 timing.extra["skipped"] = True
                 self._discard_tail = True
                 await self._trace(cmd, timing, frame, reason="duplicate")
+                if self.execution.milestones and not self.execution.step_actions:
+                    # The prior goal ran. This one has nothing to verify yet.
+                    self._visual_skip = "previous step action blocked"
+                    if cmd.verb in {"click", "double"}:
+                        # Keep adjacent controls visible together. The full image
+                        # remains the coordinate reference for the next turn.
+                        x, y = cmd.args["x"], cmd.args["y"]
+                        self._inspect(Command("inspect", dict(x=x - 150, y=y - 90, w=300, h=180), ""), frame)
+                    self.feedback.append(
+                        "Nothing ran for the current goal. That input belongs to an earlier step. "
+                        "Compare the neighboring icons as a group. Find the current target by its label or icon. "
+                        "Do not retry the same control at another point. If unsure, ask with say."
+                    )
+                    return
                 self._visual_skip = "duplicate action blocked"
                 if (
                     self.execution.milestones
@@ -698,10 +716,7 @@ class SessionBrain(Brain):
                     self._not_run(cmd)
                     timing.extra["skipped"] = True
                     if accepted:
-                        self.evidence_only = False
-                        self._milestone_before = None
-                        run.complete_step("model")
-                        await self._publish_plan()
+                        await self._advance_step("model")
                     else:
                         self.evidence_only = True
                         self._visual_skip = "missing milestone evidence"
@@ -760,6 +775,17 @@ class SessionBrain(Brain):
             await self._trace(cmd, timing, frame, reason="withdrawn")
             return
         conditional = None
+        if isinstance(self.policy, ToggleGoal) and cmd.verb == "click" and not self._releasing:
+            offered = await self._toggle_action(frame, cmd)
+            if offered != self.policy.action:
+                if assessment:
+                    assessment.cancel()
+                self._not_run(cmd)
+                timing.extra["skipped"] = True
+                await self._trace(cmd, timing, frame, reason="withdrawn")
+                if not self._stopping():
+                    await self._finish_toggle(offered)
+                return
         if isinstance(self.policy, ConditionalAction) and self.counts_as_action(cmd) and not self._releasing:
             conditional = ConditionalInput.planned(frame, cmd)
             failure = await self._check_conditional_input(conditional, frame)
@@ -949,6 +975,38 @@ class SessionBrain(Brain):
         self.visual_log(f"visual focus · confirmed={matched} · frame #{latest.seq}")
         return matched and not self._stopping() and self.executor.s.frame_hold(latest) is None
 
+    async def _toggle_action(self, frame, cmd):
+        # Inspect without telling the reader either the requested or the expected action.
+        try:
+            reader = self.provider.target_reader()
+            candidate = ConditionalInput.planned(frame, cmd)
+            offered = await read_target(reader, frame, candidate.point)
+            latest = self.ring.newest()
+            if self._stopping() or latest is None or self.executor.s.frame_hold(frame) is not None:
+                return None
+            if latest is not frame and not candidate.unchanged(latest):
+                return None
+        except Exception:
+            return None
+        relation = (
+            "requested" if offered == self.policy.action else "reverse" if offered == self.policy.reverse else "unknown"
+        )
+        self.visual_log(f"visual toggle · step {self.execution.completed + 1} · frame #{frame.seq} · {relation}")
+        return offered
+
+    async def _finish_toggle(self, offered):
+        if offered != self.policy.reverse:
+            self._verification_failure = (
+                f"Nu pot confirma starea controlului de la pasul {self.execution.completed + 1}."
+            )
+            self.killswitch.trigger(self._verification_failure)
+            return
+        self._last_mutating_cmd = None
+        if self.execution.last:
+            self._done_summary = "The control offers the reverse action."
+        else:
+            await self._advance_step("visual")
+
     async def _check_conditional_input(self, candidate, frame):
         session = self.executor.s
         previous = session.conditional_inputs.get(request_key(self.task))
@@ -1057,6 +1115,7 @@ class SessionBrain(Brain):
             prepared=prepared,
             review=self.review_only or exhausted,
             milestone=run.current if run and run.milestones else None,
+            confirmed_from=self._step_history_start,
             fixed_input=isinstance(self.policy, FixedClick),
             before=before,
         )
@@ -1115,7 +1174,13 @@ class SessionBrain(Brain):
                     )
                     self.killswitch.trigger(self._verification_failure)
                 elif self.visual_idle_turns >= REFUSED_TURNS_LIMIT:
-                    if self.evidence_only and run and run.milestones and run.step_actions:
+                    if reason == "previous step action blocked":
+                        self._verification_failure = (
+                            f"Nu am identificat ținta de la pasul {run.completed + 1}. "
+                            "Am blocat repetarea acțiunii de la un pas anterior."
+                        )
+                        self.killswitch.trigger(self._verification_failure)
+                    elif self.evidence_only and run and run.milestones and run.step_actions:
                         self._verification_failure = (
                             f"Am trimis acțiunea de la pasul {run.completed + 1}, dar nu am putut confirma rezultatul. "
                             "Nu am repetat acțiunea."
@@ -1148,6 +1213,10 @@ class SessionBrain(Brain):
                     f"visual turn {turn} · {self.visual_count}/{self.cfg.visual_limit} "
                     f"{self._last_mutating_cmd.verb} · frame #{frame.seq}"
                 )
+                if isinstance(self.policy, ToggleGoal):
+                    offered = await self._toggle_action(frame, self._last_mutating_cmd)
+                    await self._finish_toggle(offered)
+                    return result
                 if isinstance(self.policy, FixedClick):
                     # An acknowledged gesture and a subsequent frame satisfy an
                     # input request even if nothing visible changed. The optional
@@ -1156,9 +1225,8 @@ class SessionBrain(Brain):
                     if run.last:
                         self._acknowledged_input = "Requested click gesture acknowledged."
                     else:
-                        run.complete_step("acknowledgement")
                         self.feedback.append("The requested click gesture was delivered. Proceed to the next goal.")
-                        await self._publish_plan()
+                        await self._advance_step("acknowledgement")
                     return result
                 if isinstance(self.policy, PointerOnly) and self.policy.finish_on_move:
                     # The client acknowledged the sole permitted action. A
@@ -1219,6 +1287,15 @@ class SessionBrain(Brain):
                     self.feedback.append("No actions left. Only reply done if complete, otherwise say what is missing.")
         return result
 
+    async def _advance_step(self, source: EvidenceSource) -> None:
+        # Scope the planner's examples to this step. Safety checks and the
+        # duplicate guard still see the entire request, including prior clicks.
+        self.execution.complete_step(source)
+        self._step_history_start = len(self.confirmed)
+        self._milestone_before = None
+        self.evidence_only = False
+        await self._publish_plan()
+
     async def _identify_inputs(self, run: Execution) -> None:
         # Use the selected provider only. Read-only metadata cannot execute commands.
         make_reader = getattr(self.provider, "target_reader", None)
@@ -1228,6 +1305,16 @@ class SessionBrain(Brain):
         if reader is not None:
             pending = run.steps[run.completed :]
             inputs = await identify_step_inputs(reader, run.objective, pending)
+            if (
+                run.milestones
+                and not run.completed
+                and not self._revision_attempted
+                and len(pending) - len(inputs) >= 2
+                and getattr(reader, "vendor", None) == "ollama"
+            ):
+                pairs = await paired_toggles(reader, run.objective, len(pending))
+                if not pairs.keys() & inputs.keys():
+                    inputs.update(pairs)
             self._step_inputs = {run.completed + i: entry for i, entry in inputs.items()}
 
     async def _revise(self, run: Execution) -> None:
@@ -1341,6 +1428,8 @@ class SessionBrain(Brain):
             source: EvidenceSource = "model"
             if self.visual_verify or (request and request.checks):
                 source = "accessibility"
+            elif isinstance(self.policy, ToggleGoal):
+                source = "visual"
             elif (
                 isinstance(self.policy, FixedClick)
                 or self.execution.actions == 1

@@ -201,12 +201,19 @@ def test_hover_plus_without_visible_cursor(monkeypatch, local_model):
     asyncio.run(run())
 
 
-def transport_screen(playing, *, delayed=None):
+def transport_screen(playing, *, delayed=None, track=None):
     """Large and small controls, optionally with one showing stale state."""
     image = Image.new("RGB", (960, 540), "#171717")
     draw = ImageDraw.Draw(image)
     draw.rectangle((0, 445, 960, 540), "#080808")
     draw.text((96, 110), "Mix", font=ImageFont.truetype("DejaVuSans.ttf", 52), fill="white")
+    if track is not None:
+        draw.text((40, 485), track, font=ImageFont.truetype("DejaVuSans.ttf", 26), fill="white", anchor="lm")
+        for x, direction in [(410, -1), (550, 1)]:
+            draw.ellipse((x - 20, 465, x + 20, 505), fill="#303030")
+            base, tip = x - direction * 8, x + direction * 6
+            draw.polygon([(base, 476), (tip, 485), (base, 494)], "white")
+            draw.line((tip + direction, 476, tip + direction, 494), fill="white", width=3)
     for x, y, color, r in [(210, 225, "#45dc82", 30), (480, 485, "white", 16)]:
         draw.ellipse((x - r, y - r, x + r, y + r), fill=color)
         h = round(r * 0.4)
@@ -218,6 +225,85 @@ def transport_screen(playing, *, delayed=None):
     buf = io.BytesIO()
     image.save(buf, "JPEG")
     return buf.getvalue()
+
+
+@pytest.mark.parametrize("playing,autoplay", [(True, False), (False, False), (True, True)])
+def test_hermes_transport_sequence(monkeypatch, local_model, playing, autoplay):
+    as_brain_host(monkeypatch, "linux")
+    monkeypatch.setenv("FREEFALL_HERMES", "1")
+    monkeypatch.setenv("FREEFALL_QWEN_TOOLS", "1")
+    model = OpenAICompatibleProvider(local_model, None, "http://127.0.0.1:11434/v1", vendor="ollama", think_off=True)
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
+    prompt = "Dacă se redă muzică, pune-o pe pauză si pe urma verifica selecteaza piesa urmatoare si  apasa pe redare"
+    states = [(playing, "1. Aurora")]
+    playback = [(210, 225, 30), (480, 485, 16)]
+    targets = []
+    if playing:
+        targets.append(playback)
+        states.append((False, "1. Aurora"))
+    targets.append([(550, 485, 20)])
+    states.append((autoplay, "2. Eclipse"))
+    if not autoplay:
+        targets.append(playback)
+        states.append((True, "2. Eclipse"))
+
+    async def run():
+        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
+            session.cfg.provider = model.name
+            session.cfg.decider = "local"
+            session.cfg.stt_language = "ro"
+            seq = 18
+            stage = 0
+            progress = []
+
+            async def show():
+                nonlocal seq
+                seq += 1
+                playing, track = states[stage]
+                await ws.send(HEADER.pack(1, float(seq), seq) + transport_screen(playing, track=track))
+                await send(ws, "media.frame.meta", seq=seq, display=7, captured=float(seq))
+
+            async def refresh():
+                while True:
+                    await asyncio.sleep(0.35)
+                    await show()
+
+            await show()
+            await send(ws, "input.text.append", text=prompt, visual_action_limit=6)
+            task = asyncio.create_task(refresh())
+            try:
+                async with asyncio.timeout(90):
+                    while True:
+                        event = json.loads(await ws.recv())
+                        kind, data = event["type"], event["data"]
+                        assert kind not in ("error", "confirm.request"), data
+                        if kind == "visual.plan" and data["steps"]:
+                            progress.append((data["completed"], len(data["steps"])))
+                        if kind == "computer.commands":
+                            (command,) = data["cmds"]
+                            line = command["line"]
+                            assert progress, line
+                            if line.startswith("done "):
+                                assert stage == len(targets), line
+                            else:
+                                assert stage < len(targets), line
+                                verb, x, y, *args = line.split()
+                                assert verb == "click" and args in ([], ["left"]), line
+                                assert any(
+                                    (int(x) - a) ** 2 + (int(y) - b) ** 2 <= r**2 for a, b, r in targets[stage]
+                                ), (stage, line)
+                                stage += 1
+                            await ack(ws, command)
+                            await show()
+                        if kind == "task.updated" and data["state"] in ("done", "stopped"):
+                            assert data["state"] == "done" and stage == len(targets), data
+                            assert progress[0][0] == 0 and progress[-1][0] == progress[-1][1], progress
+                            return
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("playing", [True, False])

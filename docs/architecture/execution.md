@@ -34,6 +34,14 @@ Brain verifică numărul de clicuri și butonul mouse-ului înainte de trimitere
 
 O cerere precum „Verifică dacă valoarea a ajuns la 1” are un obiectiv separat. Pentru pașii Hermes în care trebuie interpretat efectul unui clic, Brain prezintă modelului imaginea de dinainte și pe cea de după. O propunere identică blocată în același pas trece la verificare fără input. Dacă dovezile lipsesc, pasul poate rămâne neconfirmat. Terminalul afișează numărul pasului, cadrele folosite și verbul propus, fără textul introdus.
 
+## Trecerea între pași
+
+Într-un plan Hermes, modelul vede comenzile confirmate din pasul curent. Brain păstrează istoricul întregii cereri pentru verificările de siguranță. Dacă prima propunere repetă clicul de la pasul anterior, Brain blochează clicul și oferă la următoarea tură și o imagine mărită cu controalele din jur. Coordonatele se raportează la captura completă. După trei propuneri identice blocate, Brain raportează pasul la care nu a identificat ținta.
+
+Cu Ollama local, când rămân cel puțin doi pași fără reguli de clic sau de scriere, Brain caută în cererea originală acțiuni inverse ale unui control cu două stări. Folosește perechile numai dacă numărul de acțiuni corespunde planului și nu există conflicte cu pașii deja clasificați. Interpretarea depinde de model.
+
+Pentru o pereche recunoscută, Brain cere separat citirea pictogramei mărite înainte de clic, fără să dezvăluie acțiunea așteptată. Dacă pictograma oferă deja acțiunea inversă, pasul se încheie fără clic. Altfel, pentru o potrivire exactă, Brain trimite cel mult un clic și verifică pe un cadru nou dacă pictograma oferă acum acțiunea inversă. O pictogramă neclară ori o stare neconfirmată oprește cererea. Citirea pictogramei nu dovedește efectul în afara ecranului.
+
 ## Schimbare condiționată de starea vizibilă
 
 Două butoane diferite pot controla aceeași stare. Pentru o cerere clasificată drept schimbare condiționată, Brain permite cel mult un clic stânga simplu sau o comandă de tastatură, indiferent de coordonate. Repetarea unei cereri deja executate păstrează această restricție pe durata prezenței sale în istoricul sesiunii.

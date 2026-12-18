@@ -432,6 +432,43 @@ def test_hermes_typing_needs_fresh_focus_in_same_step_without_field_metadata(vis
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("third_proposal", ["click 55 24", "click 24 24"], ids=["new-target", "still-duplicate"])
+def test_previous_milestone_duplicates_leave_untouched_step_actionable(visual, third_proposal):
+    first = "click 24 24"
+    visual.scripts = [first, 'done "1: Tab 5 selected"', first, first, third_proposal]
+    if third_proposal != first:
+        visual.scripts.append('done "2: Tab 6 selected"')
+
+    async def run():
+        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
+            session.cfg.provider = "ollama:fixture"
+            await send(ws, "input.text.append", text=TASK, visual_action_limit=2)
+            await browser_step(ws, first, 0)
+            await until(ws, "visual.plan", completed=1)
+            if third_proposal == first:
+                await until(ws, "error", code="unverified")
+                await until(ws, "task.updated", state="stopped")
+                assert [verb for _, verb, _ in session.acted] == ["click"]
+            else:
+                await browser_step(ws, third_proposal, 1)
+                (done,) = (await until(ws, "computer.commands"))["cmds"]
+                assert done["line"] == visual.scripts[-1]
+                await ack(ws, done)
+                await until(ws, "visual.plan", completed=2)
+                await until(ws, "task.updated", state="done")
+                assert [verb for _, verb, _ in session.acted] == ["click", "click"]
+
+            assert len(visual.calls) == len(visual.scripts)
+            assert [call["images"] for call in visual.calls[2:5]] == [1, 2, 2]
+            for call in visual.calls[2:5]:
+                system, context = call["messages"]
+                assert "Read-only visual verification" not in system.content
+                assert TASK in context.content and STEPS[1] in context.content
+                assert first not in context.content
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("verified", [True, False])
 def test_duplicate_in_a_step_switches_to_comparison_without_more_input(visual, monkeypatch, verified):
     monkeypatch.setenv("FREEFALL_DESKTOP_TRACE", "1")

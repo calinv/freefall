@@ -21,6 +21,8 @@ INSTRUCTIONS = """You plan visual tasks in a single desktop application. You can
 Output ONLY a JSON object {"steps":["first visible outcome","second visible outcome"]}.
 Provide 1 to 8 distinct short observable milestones in the user's language and requested order.
 Keep all user-specified targets, literal values and restrictions. Keep ordered targets as separate outcomes.
+Preserve each condition in the same milestone as its action, even in a longer sequence.
+For state changes describe the desired state. The previous step might already have achieved it.
 Group low-level interactions into goals. Never add tasks, commands, secrets, URLs or assumptions.
 For text entry, keep the target field, keyboard focus check, typing and visible value together in one goal.
 Preserve the exact label and value. The executor must confirm focus on that field before typing.

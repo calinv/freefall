@@ -75,3 +75,11 @@ La proba cu Plus și Nume, jurnalul a confirmat un clic, o captură nouă și do
 Am revizuit împreună numărarea clicurilor și [criteriul de încheiere a pasului](execution.md). Pentru un clic explicit recunoscut, Brain verifică numărul înainte de trimitere și încheie pasul după confirmare și o captură nouă, inclusiv când pixelii sunt identici. Pentru un rezultat cerut separat, verificarea rămâne necesară. Confirmarea clientului dovedește trimiterea gestului. Alegerea țintei depinde în continuare de model.
 
 Au trecut 798 de teste Python și 24 de probe locale cu Qwen 8B. În proba completă cu Hermes, agentul a executat în cinci ture vizuale două clicuri pe Plus, focalizarea câmpului Nume, scrierea textului Luca și un clic pe Minus. Formularul simulat a rămas la 1. Proba pe Firefox în KDE rămâne separată.
+
+## Controale apropiate și acțiuni inverse în același plan
+
+În sesiunea Spotify, Brain a executat un clic la primul pas. La pasul al doilea a blocat două propuneri identice cu acel clic, apoi a intrat în verificare fără să fi executat vreo acțiune pentru pasul curent. Jurnalul nu arată cum a interpretat modelul pictogramele. Am verificat împreună istoricul fiecărui pas și identificarea controalelor cu două stări.
+
+- Pe un player sintetic, Qwen 8B și 30B au interpretat pictograma izolată pentru piesa următoare ca redare. Pe grupul mărit de trei pictograme, 8B a identificat schimbarea piesei. 30B a descris derularea înainte și înapoi. Aceste observații depind de imaginile și întrebările folosite.
+- Pentru același scenariu, Codex a propus clicuri la (480, 485), (550, 485) și (480, 485). Simulatorul a reluat proba de la primul clic după corectarea citirii butonului implicit al mouse-ului. Planul a rămas fix. Codex a recunoscut schimbarea titlului și a pictogramelor de redare.
+- Testele simulate verifică blocarea unui clic din pasul anterior, folosirea imaginii mărite, oprirea când starea este neclară și evitarea unei acțiuni deja realizate. Proba locală cu Hermes include pornirea din pauză și redarea automată la schimbarea piesei. Verificarea manuală pe [desktopul KDE](../test-desktop-kde.md) rămâne separată.
