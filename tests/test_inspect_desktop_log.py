@@ -6,7 +6,18 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "inspect-desktop-log.py"
+
+
+@pytest.fixture(autouse=True)
+def private_logs():
+    previous = os.umask(0o077)
+    try:
+        yield
+    finally:
+        os.umask(previous)
 
 
 def run(root, *args):
@@ -84,3 +95,70 @@ def test_invalid_and_sensitive_fields(tmp_path):
     assert "aprobare nu" in report.stdout and "Verificare reușită nu" in report.stdout
     assert "SECRET" not in report.stdout + report.stderr
     assert run(tmp_path, "--task-id", "78").returncode == 1
+
+
+def test_latest_accepted_command_missing_debug(tmp_path):
+    directory = tmp_path / "freefall"
+    directory.mkdir()
+    (directory / "debug.jsonl").write_bytes(
+        line("begin", mode="debug") + line("end", outcome="completed") + line("begin", task_id=46, request=2)
+    )
+    command = {"session_id": "s_" + "b" * 32, "task_id": 46, "text": "SECRET" * 3000}
+    (directory / "commands.jsonl.1").write_text(json.dumps(command) + "\n")
+    (directory / "commands.jsonl").write_bytes(
+        line("visual.resolve", task_id=47) + b'{"task_id":true,"session_id":"abc"}\n[]\n{"task_id":48}\n{'
+    )
+    for args in ([], ["--task-id", "46"]):
+        missing = run(tmp_path, *args)
+        assert missing.returncode == 1
+        assert "task 46" in missing.stderr and "incomplet" in missing.stderr
+        assert not missing.stdout and "SECRET" not in missing.stderr
+    previous = run(tmp_path, "--task-id", "45")
+    assert previous.returncode == 0 and "completed" in previous.stdout
+
+
+def test_partial_type_trace(tmp_path):
+    directory = tmp_path / "freefall"
+    directory.mkdir()
+    (directory / "commands.jsonl").write_text(json.dumps({"session_id": "s_" + "a" * 32, "task_id": 45}))
+    (directory / "debug.jsonl").write_bytes(
+        line("begin", task_id=None)
+        + line("trace", phase="proposed", verb="type", chars=7, literal_in_request=True, text="SECRET")
+        + line("result", ok=True, input_chars=7, lost_before=2)
+        + line("result", ok=False, input_chars=8)
+        + line("trace", phase="blocked", verb="type", reason="invalid_text", chars=8, literal_in_request=False)
+        + line("trace", phase="observed", verb="type", chars="SECRET", literal_in_request="SECRET")
+        + line("begin", request=2, task_id=46)
+    )
+    report = run(tmp_path)
+    assert report.returncode == 0
+    assert "incomplet" in report.stdout and "task 45" in report.stdout
+    assert "rezultat ok clientul a raportat 7 caractere pentru tastare" in report.stdout
+    assert "2 înregistrări pierdute" in report.stdout
+    assert "raportat 8" not in report.stdout
+    assert "7 caractere text exact în cerere da" in report.stdout
+    assert "8 caractere text exact în cerere nu invalid_text" in report.stdout
+    assert report.stdout.count("text exact") == 2
+    assert "SECRET" not in report.stdout + report.stderr
+
+
+def test_refuse_symlink_command_log(tmp_path):
+    directory = tmp_path / "freefall"
+    directory.mkdir()
+    (directory / "debug.jsonl").write_bytes(line("begin"))
+    (directory / "commands.jsonl").symlink_to(directory / "debug.jsonl")
+    report = run(tmp_path)
+    assert report.returncode == 1
+    assert not report.stdout and "Nu pot citi" in report.stderr
+
+
+def test_refuse_public_command_log(tmp_path):
+    directory = tmp_path / "freefall"
+    directory.mkdir()
+    log = directory / "commands.jsonl"
+    log.write_text("{}")
+    log.chmod(0o644)
+    (directory / "debug.jsonl").write_bytes(line("begin"))
+    report = run(tmp_path)
+    assert report.returncode == 1
+    assert not report.stdout and "Nu pot citi" in report.stderr

@@ -82,6 +82,42 @@ def test_agent_owns_first_action_and_sees_each_new_frame(agent, over_limit):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("value", ["Luca", "450 430 Luca"])
+def test_hermes_typing_rejects_stray_coordinates_and_preserves_literals(agent, monkeypatch, value):
+    monkeypatch.setenv("FREEFALL_DESKTOP_TRACE", "1")
+    monkeypatch.setenv("FREEFALL_DESKTOP_DEBUG_EVENTS", "1")
+    invalid = ["type 450 430 Luca", 'type 450 430 "Luca"', 'type "Luca" 450 430']
+    if value == "Luca":
+        invalid.append('type "450 430 Luca"')
+
+    async def execute(*, action, **kwargs):
+        await action("click 450 430")
+        for line in invalid:
+            result = await action(line)
+            assert result["status"] == "blocked" and result["remaining"] == 1
+        await action(f'type "{value}"')
+        return "Done"
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, session):
+            await send(ws, "input.text.append", text=f"Enter {value} in the field", visual_action_limit=2)
+            await browser_step(ws, "click 57 41 left", 0)
+            for index in range(len(invalid)):
+                blocked = await until(ws, "visual.trace", phase="blocked", reason="invalid_text")
+                if index == 0:
+                    assert blocked["chars"] == 12
+                assert "Luca" not in str(blocked)
+            proposal = await until(ws, "visual.trace", phase="proposed")
+            assert proposal["chars"] == len(value) and proposal["literal_in_request"] is True
+            await browser_step(ws, f'type "{value}"', 1)
+            await until(ws, "task.updated", state="done")
+            assert [v for _, v, _ in session.acted] == ["click", "type"]
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("final_color,restored", [("white", True), ("red", False), ("blue", False)])
 def test_agent_reports_restored_click_area_without_changing_the_action_budget(agent, final_color, restored):
     results = []

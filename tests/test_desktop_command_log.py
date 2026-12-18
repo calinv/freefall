@@ -127,6 +127,17 @@ def test_rotates_one_backup(history, monkeypatch):
     assert len(list(history.parent.iterdir())) == 2
 
 
+def test_oversized_record_preserves_history(history, monkeypatch, capsys):
+    record("first")
+    original = history.read_bytes()
+    monkeypatch.setattr(command_log, "_MAX_BYTES", len(original) + 10)
+    record("private command " * 100)
+    assert history.read_bytes() == original
+    assert not history.with_name("commands.jsonl.1").exists()
+    warning = capsys.readouterr().err
+    assert "could not write" in warning and "private command" not in warning
+
+
 @pytest.mark.parametrize("directory", [True, False])
 def test_symlink_failure_is_private_and_nonfatal(history, tmp_path, capsys, directory):
     if directory:

@@ -7,6 +7,7 @@ use crate::{
     screens::Region,
 };
 use freefall_client_core::{
+    lines::{self, Line},
     plan::Mapping,
     protocol::{CommandResult, Envelope, FrameMeta, WireCommand},
 };
@@ -26,10 +27,10 @@ pub struct Journal(Option<Rc<Sink>>);
 
 struct Sink {
     tx: SyncSender<Value>,
-    full: Cell<bool>,
+    dropped: Cell<u64>,
     number: Cell<u64>,
     request: RefCell<Option<Request>>,
-    failed: Box<dyn Fn()>,
+    failed: Box<dyn Fn(String)>,
 }
 
 struct Request {
@@ -62,34 +63,57 @@ fn fields(data: &Value, numeric: &[&str]) -> Value {
     )
 }
 
+fn write_entries(
+    rx: mpsc::Receiver<Value>,
+    mut append: impl FnMut(&Value) -> std::io::Result<()>,
+    mut notify: impl FnMut(String),
+) {
+    let mut skipped = 0_u64;
+    for mut entry in rx {
+        // A failed append can be partial. Skip it and revalidate the path on the next entry.
+        let dropped = entry["lost_before"].as_u64().unwrap_or_default();
+        if skipped > 0 {
+            entry["lost_before"] = json!(skipped + dropped);
+        }
+        match append(&entry) {
+            Err(error) => {
+                if skipped == 0 {
+                    notify(format!("Scriere eșuată · {}", debug_file::describe(&error)));
+                }
+                skipped += 1 + dropped;
+            }
+            Ok(()) if skipped + dropped > 0 => {
+                notify(format!("Scriere reluată · înregistrări pierdute {}", skipped + dropped));
+                skipped = 0;
+            }
+            Ok(()) => {}
+        }
+    }
+}
+
 impl Journal {
-    pub fn open(enabled: bool, failed: impl Fn() + Clone + Send + 'static) -> Self {
+    pub fn open(enabled: bool, failed: impl Fn(String) + Clone + Send + 'static) -> Self {
         if !enabled {
             return Self::default();
         }
         let (tx, rx) = mpsc::sync_channel(256);
         let notify = failed.clone();
-        let writer = thread::Builder::new().name("freefall-log".into()).spawn(move || {
-            for entry in rx {
-                if debug_file::append(&entry).is_err() {
-                    notify();
-                    break;
-                }
-            }
-        });
-        if writer.is_err() {
-            failed();
+        let writer = thread::Builder::new()
+            .name("freefall-log".into())
+            .spawn(move || write_entries(rx, debug_file::append, notify));
+        if let Err(error) = writer {
+            failed(format!("Pornire eșuată · {}", debug_file::describe(&error)));
             return Self::default();
         }
         Self::with_sink(tx, failed)
     }
 
-    fn with_sink(tx: SyncSender<Value>, failed: impl Fn() + 'static) -> Self {
+    fn with_sink(tx: SyncSender<Value>, failed: impl Fn(String) + 'static) -> Self {
         Self(Some(Rc::new(Sink {
             tx,
             number: Cell::new(0),
             request: RefCell::default(),
-            full: Cell::new(false),
+            dropped: Cell::new(0),
             failed: Box::new(failed),
         })))
     }
@@ -146,8 +170,20 @@ impl Journal {
                 .unwrap_or_default()
                 .as_millis()
         );
-        if sink.tx.try_send(data).is_err() && !sink.full.replace(true) {
-            (sink.failed)();
+        let dropped = sink.dropped.replace(0);
+        if dropped > 0 {
+            data["lost_before"] = json!(dropped);
+        }
+        if let Err(error) = sink.tx.try_send(data) {
+            sink.dropped.set(dropped + 1);
+            if dropped != 0 {
+                return;
+            }
+            let message = match error {
+                mpsc::TrySendError::Full(_) => "Coada de scriere este plină. Lipsesc înregistrări.",
+                mpsc::TrySendError::Disconnected(_) => "Procesul de scriere s-a oprit.",
+            };
+            (sink.failed)(message.into());
         }
     }
 
@@ -255,6 +291,9 @@ impl Journal {
                     .unwrap_or("other")
                 );
                 data["source"] = json!(allowed(&d["source"], &["model", "keyboard", "instant"]));
+                if let Some(matches) = d["literal_in_request"].as_bool() {
+                    data["literal_in_request"] = json!(matches);
+                }
                 if let Some(reason) = allowed(
                     &d["reason"],
                     &[
@@ -262,6 +301,7 @@ impl Journal {
                         "navigation",
                         "unsupported",
                         "duplicate",
+                        "invalid_text",
                         "limit",
                         "premature",
                         "stopped",
@@ -318,10 +358,15 @@ impl Journal {
             "visual action expired" => "expired",
             _ => "input_failed",
         });
-        self.record(
-            "result",
-            json!({"cmd_id":id,"seq":cmd.frame_seq.or(cmd.seq),"at":result.at,"ok":result.ok,"error":error}),
-        );
+        let mut data = json!({"cmd_id":id,"seq":cmd.frame_seq.or(cmd.seq),"at":result.at,"ok":result.ok,"error":error});
+        // The acknowledged payload can differ from a proposal. Never infer
+        // the final field contents or length from a successful input event.
+        if result.ok
+            && let Ok(Line::Type { text }) = lines::parse(&cmd.line)
+        {
+            data["input_chars"] = json!(text.chars().count());
+        }
+        self.record("result", data);
     }
 }
 
@@ -353,11 +398,11 @@ mod tests {
 
     #[test]
     fn disabled_and_idle_never_record() {
-        let journal = Journal::open(false, || panic!("logging disabled"));
+        let journal = Journal::open(false, |_| panic!("logging disabled"));
         assert!(!journal.enabled());
         assert!(RunMode::default() == RunMode::Auto);
         let (tx, rx) = mpsc::sync_channel(10);
-        let journal = Journal::with_sink(tx, || panic!());
+        let journal = Journal::with_sink(tx, |_| panic!());
         journal.message(&message("task.updated", json!({"state":"active","task_id":1})));
         journal.capture(&image(1), None);
         journal.finish("disconnected");
@@ -372,7 +417,7 @@ mod tests {
             (RunMode::Step, "step"),
         ] {
             let (tx, rx) = mpsc::sync_channel(32);
-            let log = Journal::with_sink(tx, || panic!());
+            let log = Journal::with_sink(tx, |_| panic!());
             log.begin(SESSION, mode, Engine::HermesAgent, 6, REGION, false);
             log.capture(&image(17), Some((Duration::from_millis(32), false)));
             log.message(&message(
@@ -440,7 +485,7 @@ mod tests {
     #[test]
     fn requests_are_isolated_and_failures_never_include_untrusted_details() {
         let (tx, rx) = mpsc::sync_channel(32);
-        let log = Journal::with_sink(tx, || panic!());
+        let log = Journal::with_sink(tx, |_| panic!());
         for id in [42, 43] {
             log.begin(SESSION, RunMode::Auto, Engine::Freefall, 1, REGION, true);
             log.message(&message("task.updated", json!({"task_id":id,"state":"active"})));
@@ -459,14 +504,87 @@ mod tests {
     }
 
     #[test]
+    fn typing_logs_character_counts_only_for_acknowledged_input() {
+        let (tx, rx) = mpsc::sync_channel(10);
+        let log = Journal::with_sink(tx, |_| panic!());
+        log.begin(SESSION, RunMode::Auto, Engine::HermesAgent, 6, REGION, false);
+        let id = "c_000000000003";
+        log.message(&message(
+            "visual.trace",
+            json!({
+                "cmd_id":id, "seq":2, "phase":"blocked", "verb":"type", "chars":12,
+                "literal_in_request":false, "reason":"invalid_text", "text":"450 430 Luca"
+            }),
+        ));
+        let cmd: WireCommand = serde_json::from_value(json!({"cmd_id":id,"line":"type \"Ștef\"","seq":2})).unwrap();
+        for ok in [false, true] {
+            log.result(
+                &cmd,
+                &CommandResult {
+                    cmd_id: id.into(),
+                    at: 1.0,
+                    ok,
+                    observed: None,
+                    error: None,
+                },
+            );
+        }
+        let rows: Vec<_> = rx.try_iter().collect();
+        assert_eq!(rows[1]["chars"], 12);
+        assert_eq!(rows[1]["reason"], "invalid_text");
+        assert_eq!(rows[1]["literal_in_request"], false);
+        assert!(rows[2].get("input_chars").is_none());
+        assert_eq!(rows[3]["input_chars"], 4);
+        assert!(!format!("{rows:?}").contains("Luca"));
+        assert!(!format!("{rows:?}").contains("Ștef"));
+    }
+
+    #[test]
+    fn write_errors_warn_once_and_do_not_disable_the_next_request() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let log = Journal::with_sink(tx, |_| panic!());
+        for _ in 0..2 {
+            log.begin(SESSION, RunMode::Auto, Engine::Freefall, 1, REGION, false);
+            log.finish("done");
+        }
+        drop(log);
+        let mut warnings = Vec::new();
+        let mut written = Vec::new();
+        write_entries(
+            rx,
+            |entry| {
+                if entry["request"] == 1 {
+                    return Err(std::io::ErrorKind::WouldBlock.into());
+                }
+                if entry["event"] == "begin" {
+                    assert_eq!(entry["lost_before"], 2);
+                }
+                written.push(entry["event"].as_str().unwrap().to_owned());
+                Ok(())
+            },
+            |msg| warnings.push(msg),
+        );
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].contains("ocupat"));
+        assert!(warnings[1].contains("reluată"));
+        assert_eq!(written, ["begin", "end"]);
+    }
+
+    #[test]
     fn stalled_writer_only_warns_once() {
-        let (tx, _rx) = mpsc::sync_channel(1);
+        let (tx, rx) = mpsc::sync_channel(1);
         let warnings = Rc::new(Cell::new(0));
         let copy = warnings.clone();
-        let log = Journal::with_sink(tx, move || copy.set(copy.get() + 1));
+        let log = Journal::with_sink(tx, move |msg| {
+            assert!(msg.contains("Coada"));
+            copy.set(copy.get() + 1)
+        });
         log.begin(SESSION, RunMode::Auto, Engine::Freefall, 1, REGION, false);
         log.capture(&image(1), None);
         log.finish("failed");
         assert_eq!(warnings.get(), 1);
+        assert_eq!(rx.try_recv().unwrap()["event"], "begin");
+        log.begin(SESSION, RunMode::Auto, Engine::Freefall, 1, REGION, false);
+        assert_eq!(rx.try_recv().unwrap()["lost_before"], 2);
     }
 }

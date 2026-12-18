@@ -108,7 +108,11 @@ counts and fixed reason codes. They omit typed text and spoken summaries.
 The desktop also sets `FREEFALL_DESKTOP_DEBUG_EVENTS=1` when command
 logging is enabled. Extended traces include task and turn IDs, frame size,
 display ID, drag destination, scroll deltas and click button/count where
-applicable. When the visual loop accepts a post-input frame, it emits an
+applicable. For typing, optional `literal_in_request` indicates whether
+the proposed text occurs verbatim in the request. The desktop logs
+`input_chars` locally for successful typing commands. This counts Unicode
+code points sent and cannot establish the resulting field contents.
+When the visual loop accepts a post-input frame, it emits an
 `observed` trace with the original command ID and `seq`, plus `after_seq`.
 This event confirms a new observation. It neither requests input nor
 asserts that the intended change occurred. The client stores only selected

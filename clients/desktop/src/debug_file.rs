@@ -12,6 +12,29 @@ const LOG: &str = "debug.jsonl";
 const BACKUP: &str = "debug.jsonl.1";
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 
+pub fn describe(error: &io::Error) -> String {
+    // Surface the OS code without passing through arbitrary paths or event data.
+    let message = match error.kind() {
+        io::ErrorKind::WouldBlock => "jurnal ocupat",
+        io::ErrorKind::PermissionDenied => "acces refuzat",
+        io::ErrorKind::StorageFull => "spațiu insuficient",
+        io::ErrorKind::ReadOnlyFilesystem => "sistem de fișiere doar pentru citire",
+        io::ErrorKind::NotFound => "director indisponibil",
+        io::ErrorKind::Interrupted => "operație întreruptă",
+        _ => match error.to_string().as_str() {
+            "unsafe state directory" => "permisiuni nesigure pe director",
+            "unsafe debug log" => "fișier nesigur sau proprietar diferit",
+            "missing state directory" => "director de stare lipsă",
+            "oversized debug record" => "înregistrare prea mare",
+            _ => "eroare de sistem",
+        },
+    };
+    match error.raw_os_error() {
+        Some(code) => format!("{message} (errno {code})"),
+        None => message.to_string(),
+    }
+}
+
 pub fn append(record: &Value) -> io::Result<()> {
     let root = env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
@@ -44,7 +67,18 @@ fn append_in(path: &Path, record: &Value) -> io::Result<()> {
         return Err(io::Error::other("unsafe state directory"));
     }
     // Serialize the size check and rotation across desktop instances.
-    fs::flock(&dir, FlockOperation::NonBlockingLockExclusive)?;
+    // Retry only before any writes. A stuck peer must not hold up the writer indefinitely.
+    let mut retries = [1, 2, 4, 8].into_iter();
+    loop {
+        match fs::flock(&dir, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => break,
+            Err(err @ (rustix::io::Errno::AGAIN | rustix::io::Errno::INTR)) => {
+                let delay = retries.next().ok_or(err)?;
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
     if info.st_mode & 0o7777 != 0o700 {
         fs::fchmod(&dir, Mode::RWXU)?;
     }
@@ -146,6 +180,20 @@ mod tests {
             assert_eq!(fs::read(&backup).unwrap(), b"2\n");
             assert!(append_in(dir, &Value::String("x".repeat(MAX_BYTES))).is_err());
             assert_eq!(fs::read(&backup).unwrap(), b"2\n");
+        });
+    }
+
+    #[test]
+    fn a_busy_directory_never_allows_an_unlocked_write() {
+        with_dir(|dir| {
+            DirBuilder::new().mode(0o700).create(dir).unwrap();
+            let peer = File::open(dir).unwrap();
+            rustix::fs::flock(&peer, FlockOperation::NonBlockingLockExclusive).unwrap();
+            assert_eq!(append_in(dir, &json!(1)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert!(!dir.join(LOG).exists());
+            drop(peer);
+            append_in(dir, &json!(2)).unwrap();
+            assert_eq!(fs::read(dir.join(LOG)).unwrap(), b"2\n");
         });
     }
 

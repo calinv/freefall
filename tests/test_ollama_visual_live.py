@@ -421,26 +421,45 @@ def test_conditional_shared_controls(monkeypatch, local_model, playing):
     asyncio.run(run())
 
 
+def test_hermes_double_plus_named_field_then_minus(monkeypatch, local_model):
+    from test_server import Config
+
+    if local_model != "qwen3-vl:8b-instruct":
+        pytest.skip("Hermes Agent smoke test uses the local 8B profile")
+    monkeypatch.setenv("FREEFALL_HERMES", "agent")
+    config = Config(provider=f"ollama:{local_model}", decider="local", stt="off", stt_language="ro")
+    monkeypatch.setattr("test_server.Config", lambda **_: config)
+    prompt = (
+        "da clic de doua ori pe butonul Plus, pe urma scrie Luca in campul Nume "
+        "si pe urma da clic o data pe butonul Minus"
+    )
+    _check_named_field(monkeypatch, prompt, hermes=True)
+
+
 def test_direct_named_field_german(monkeypatch, local_model):
-    language = "de"
-    prompt = "Trage Luca in das Feld Nume ein."
-    as_brain_host(monkeypatch, "linux")
     monkeypatch.setenv("FREEFALL_HERMES", "0")
     monkeypatch.setenv("FREEFALL_QWEN_TOOLS", "1")
     model = OpenAICompatibleProvider(local_model, None, "http://127.0.0.1:11434/v1", vendor="ollama", think_off=True)
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
 
+    _check_named_field(monkeypatch, "Trage Luca in das Feld Nume ein.", hermes=False, model=model)
+
+
+def _check_named_field(monkeypatch, prompt, *, hermes, model=None):
+    as_brain_host(monkeypatch, "linux")
     plus = (300, 150, 450, 210)
     minus = (510, 150, 660, 210)
     field = (300, 290, 660, 350)
-    targets = (field, None)
+    targets = (plus, plus, field, None, minus) if hermes else (field, None)
+    # A double click skips the intermediate frame with value 1.
+    values = (0, 1, 2, 2, 2, 1) if hermes else (0, 0, 0)
     typing_stage = targets.index(None)
     font = ImageFont.truetype("DejaVuSans.ttf", 24)
 
     def form(stage):
         image = Image.new("RGB", (960, 480), "white")
         draw = ImageDraw.Draw(image)
-        draw.text((480, 95), "Valoare 0", font=font, fill="black", anchor="mm")
+        draw.text((480, 95), f"Valoare {values[stage]}", font=font, fill="black", anchor="mm")
         for box, label in [(plus, "Plus"), (minus, "Minus")]:
             draw.rectangle(box, fill="#235cce")
             draw.text((box[0] + 75, 180), label, font=font, fill="white", anchor="mm")
@@ -457,9 +476,11 @@ def test_direct_named_field_german(monkeypatch, local_model):
 
     async def run():
         async with client(**VISUAL, confirmations=False) as (ws, session):
-            session.cfg.provider = model.name
-            session.cfg.decider = "local"
-            session.cfg.stt_language = language
+            if model is not None:
+                session.cfg.provider = model.name
+                session.cfg.decider = "local"
+                session.cfg.stt_language = "de"
+            timeline = []
             stage = 0
             seq = 18
 
@@ -475,12 +496,13 @@ def test_direct_named_field_german(monkeypatch, local_model):
                     await show()
 
             await show()
+            assert await session.ring.wait_for(lambda frame: frame.seq >= seq, timeout=3)
             await send(
                 ws,
                 "input.text.append",
                 text=prompt,
                 visual_action_limit=6,
-                visual_browser=True,
+                visual_browser=not hermes,
             )
             task = asyncio.create_task(refresh())
             try:
@@ -488,6 +510,8 @@ def test_direct_named_field_german(monkeypatch, local_model):
                     while True:
                         obj = json.loads(await ws.recv())
                         kind, data = obj["type"], obj["data"]
+                        if kind in ("task.updated", "computer.commands", "error", "confirm.request"):
+                            timeline.append((stage, values[stage], kind, data))
                         assert kind not in ("error", "confirm.request"), data
                         if kind == "computer.commands":
                             (command,) = data["cmds"]
@@ -499,7 +523,12 @@ def test_direct_named_field_german(monkeypatch, local_model):
                                     assert line == 'type "Luca"', line
                                 else:
                                     verb, x, y, *args = line.split()
-                                    assert (verb, args) == ("click", ["left"]), line
+                                    double = (verb, args) in (("double", []), ("click", ["left", "x2"]))
+                                    if double:
+                                        assert stage == 0 and target == plus, line
+                                        stage += 1
+                                    else:
+                                        assert verb == "click" and (args == ["left"] or (hermes and not args)), line
                                     left, top, right, bottom = target
                                     assert left <= int(x) <= right and top <= int(y) <= bottom, line
                                 stage += 1
@@ -508,6 +537,9 @@ def test_direct_named_field_german(monkeypatch, local_model):
                         if kind == "task.updated" and data["state"] in ("stopped", "done"):
                             assert data["state"] == "done" and stage == len(targets), data
                             return
+            except Exception as exc:
+                exc.add_note(f"Mock stage {stage}, counter {values[stage]}, timeline {timeline}")
+                raise
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)

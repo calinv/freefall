@@ -46,8 +46,9 @@ fn log_notice(ui: &mut Ui) {
     ui.colored_label(GOLD, "Dacă bifezi Jurnal comenzi, ambele fișiere se salvează în toate modurile, inclusiv Auto, și rămân pe disc după Stop. Evită datele sensibile.");
     ui.label("Textul comenzilor primite de Brain");
     ui.small(directory.join("commands.jsonl").display().to_string());
-    ui.label("Coordonate și metadate, fără imagini, text tastat sau nume de taste");
+    ui.label("Coordonate și număr de caractere, fără imagini, text tastat sau nume de taste");
     ui.small(directory.join("debug.jsonl").display().to_string());
+    ui.small("Fișierele se refolosesc între sesiuni. Limita totală este de 6 MiB, inclusiv copiile de rezervă.");
 }
 fn panel() -> Frame {
     Frame::new().fill(PANEL).inner_margin(16)
@@ -253,7 +254,7 @@ pub struct App {
     model: usize,
     action_limit: u8,
     log_commands: bool,
-    debug_unavailable: bool,
+    debug_notice: Option<String>,
     engine: Engine,
     mode: RunMode,
     ready: bool,
@@ -431,7 +432,7 @@ impl App {
         self.question = None;
         self.control.clear();
         self.escape = None;
-        self.debug_unavailable = false;
+        self.debug_notice = None;
         self.log_commands = false;
         self.engine = Engine::default();
         self.input.clear();
@@ -600,7 +601,7 @@ impl App {
                     self.paused = false;
                     self.focus = true;
                 }
-                Event::DebugUnavailable => self.debug_unavailable = true,
+                Event::DebugNotice(message) => self.debug_notice = Some(message),
                 Event::Trace(step) => self.timeline.record(*step),
                 Event::Blocked(e) => {
                     self.blocked = true;
@@ -999,8 +1000,8 @@ impl App {
                 log_notice(ui);
             }
         });
-        if self.debug_unavailable {
-            ui.colored_label(GOLD, "Nu am putut salva datele în debug.jsonl.");
+        if let Some(message) = &self.debug_notice {
+            ui.colored_label(GOLD, format!("debug.jsonl · {message}"));
         }
         ui.add_enabled_ui(self.session.is_none(), |ui| {
             ui.horizontal(|ui| {
@@ -1594,14 +1595,14 @@ fn shortcut_preview_switches_textures_and_preserves_the_original_frame() {
     assert_eq!(render(&mut app), 14);
 
     app.log_commands = true;
-    app.debug_unavailable = true;
+    app.debug_notice = Some("Coada plină".into());
     app.reveal = true;
     app.clear_history();
     assert!(app.texture.is_none() && app.timeline.image().is_none());
     assert!(app.timeline.steps.is_empty() && !app.reveal);
-    assert!(app.log_commands && app.debug_unavailable);
+    assert!(app.log_commands && app.debug_notice.is_some());
     app.clear();
-    assert!(!app.log_commands && !app.debug_unavailable);
+    assert!(!app.log_commands && app.debug_notice.is_none());
 }
 
 #[test]

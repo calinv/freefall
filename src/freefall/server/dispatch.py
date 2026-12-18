@@ -585,6 +585,8 @@ class SessionExecutor(Brain):
             )
             if s.current is not None:
                 fields["task_id"] = s.current
+            if cmd.verb == "type":
+                fields["literal_in_request"] = cmd.args["text"] in self.task
             if cmd.verb == "drag":
                 fields.update(x2=cmd.args["x2"], y2=cmd.args["y2"])
             elif cmd.verb == "scroll":

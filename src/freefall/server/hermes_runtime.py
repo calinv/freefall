@@ -41,7 +41,11 @@ _SCHEMA = {
             },
             "line": {
                 "type": "string",
-                "description": 'One command: click X Y, double X Y, move X Y, press KEY[+KEY], type "text", scroll X Y DX DY (positive DY scrolls down), drag X1 Y1 X2 Y2, inspect X Y W H (zoom), or observe.',
+                "description": "One command: click X Y, double X Y (two clicks), move X Y, press KEY[+KEY], type (put the value in text), scroll X Y DX DY (positive DY scrolls down), drag X1 Y1 X2 Y2, inspect X Y W H (zoom), or observe.",
+            },
+            "text": {
+                "type": "string",
+                "description": "For type only. Exact text to enter in the already focused field. Never add pointer coordinates.",
             },
             "focused": {
                 "type": "boolean",
@@ -111,6 +115,13 @@ def _run(request, send):
             return "No actions left. Summarize now."
         if verb == "type" and args.get("focused") is not True:
             return "Blocked. Confirm visible focus on the intended field before typing."
+        if verb == "type" and "text" in args:
+            text = args["text"]
+            if line != "type" or not isinstance(text, str) or not text or not text.isprintable():
+                return "Nothing typed. Set line to type alone and put the literal value in text."
+            line = "type " + json.dumps(text, ensure_ascii=False)
+            if len(line) > 4096:
+                return "Nothing typed. The requested text is too long."
         # Descriptions are UI metadata only. Never forward the screen reading,
         # raw arguments or an unbounded list to the client.
         display = {}
@@ -125,6 +136,10 @@ def _run(request, send):
             raise ValueError
         remaining = min(remaining, result["remaining"])
         frame = result
+        if verb == "click" and result["status"] == "ok":
+            frame["clicked"] = True
+        if verb == "type" and result["status"] == "ok":
+            frame["typed"] = True
         if verb in {"inspect", "observe"}:
             unresolved = prior_block or result["status"] != "ok"
         else:
@@ -155,11 +170,17 @@ def _run(request, send):
                 # effect to compare, so only show the current view.
                 screens = [m for m in messages if m["role"] == "user" and isinstance(m["content"], list)]
                 blocked = frame["status"] == "blocked"
-                for message in screens if blocked or "earlier_state" in frame else screens[:-1]:
+                for message in screens if blocked or "typed" in frame or "earlier_state" in frame else screens[:-1]:
                     message["content"] = message["content"][0]["text"]
                 # Ollama accepts images on user messages following the text tool result.
                 if blocked:
                     label = "Current screen. The blocked attempt sent no input."
+                elif "typed" in frame:
+                    label = (
+                        "Current screen after typing. Verify the field contains exactly the requested value. "
+                        "For a remaining click, locate the requested label on this screen and aim at its center. "
+                        "Use inspect if uncertain. Do not claim completion until you see the result."
+                    )
                 elif "earlier_state" in frame:
                     label = (
                         "The previous control changed back to its original appearance. "
@@ -168,6 +189,12 @@ def _run(request, send):
                     )
                 elif "zoom" in frame:
                     label = "Current full screen and requested detail."
+                elif "clicked" in frame:
+                    label = (
+                        "Click sent. Check the current screen before continuing. If the requested field now "
+                        "has focus, do not click it again. Use line=type, text=the exact requested value and "
+                        "focused=true. Otherwise continue with the next outstanding step or finish."
+                    )
                 else:
                     label = (
                         "Current screen. First read the visible state and what the controls would do. "

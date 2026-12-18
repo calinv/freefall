@@ -6,7 +6,7 @@ from PIL import Image, ImageChops
 
 from ..brain.loop import REFUSED_TURNS_LIMIT, RunResult
 from ..clock import ActionTiming
-from ..commands import GRID, Command, grid_to_frame, parse_line
+from ..commands import GRID, Command, grid_to_frame, parse_line, quote
 from ..redact import redact
 from ..tasks.execution import Execution
 from .conditional import ConditionalInput
@@ -29,6 +29,7 @@ class AgentSessionBrain(SessionExecutor):
         self.executor.focus_current = self._focus_current
         self._after_input = None
         self._previous_click = None
+        self._click_grid = None
         self._duplicate_blocks = 0
         self._display_plan = None
         self._display_goal = None
@@ -117,6 +118,18 @@ class AgentSessionBrain(SessionExecutor):
             fields["goal"] = self._display_goal
         return fields
 
+    def _valid_typing(self, line, text):
+        # The general parser permits unquoted prose. Here only a single
+        # canonical string is safe, with no trailing or leading arguments.
+        if line != "type " + quote(text):
+            return False
+        if self._click_grid is None or text in self.task:
+            return True
+        # Also catch a model copying its last pointer location *inside* the
+        # value. Do not silently remove numbers from the user's literal.
+        tokens = text.split()
+        return tuple(tokens[:2]) != self._click_grid and tuple(tokens[-2:]) != self._click_grid
+
     async def _action(self, line, *, plan=None, goal=None):
         self._turns += 1
         frame = self._frame
@@ -157,6 +170,13 @@ class AgentSessionBrain(SessionExecutor):
         self._plan_app = await self.front_bundle()
         now = self.clock.now()
         timing = ActionTiming(self._turns, 1, cmd.raw, frame.t, self._request_t, None, now, now)
+        if cmd.verb == "type" and not self._valid_typing(line, cmd.args["text"]):
+            self._typing_pending = True
+            await self._trace(cmd, timing, frame, reason="invalid_text")
+            return self._block(
+                "Nothing was typed. Use line=type and put only the intended value in text, without coordinates. "
+                "Check the field is still focused before retrying."
+            )
         if not self.execution.remaining:
             await self._trace(cmd, timing, frame, reason="limit")
             return self._block("No actions remaining.")
@@ -185,7 +205,9 @@ class AgentSessionBrain(SessionExecutor):
         self._after_input = self._frame
         restored = self._previous_click is not None and self._previous_click.restored(self._frame)
         self._previous_click = None
+        self._click_grid = None
         if cmd.verb == "click":
+            self._click_grid = (str(parsed.args["x"]), str(parsed.args["y"]))
             self._previous_click = ConditionalInput.planned(frame, cmd)
             self._previous_click.observe(self._frame)
         self._duplicate_blocks = 0

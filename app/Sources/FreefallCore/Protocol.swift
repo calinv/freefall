@@ -734,6 +734,7 @@ public struct VisualTrace: Codable, Equatable, Sendable {
     public var count: Int?
     public var keys: String?
     public var chars: Int?
+    public var literal_in_request: Bool?
     public var reason: String?
 }
 

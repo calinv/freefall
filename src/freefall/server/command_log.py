@@ -35,6 +35,8 @@ def _open_log(directory):
 
 
 def _append(line):
+    if len(line) > _MAX_BYTES:
+        raise OSError("oversized command record")
     root = Path(os.environ.get("XDG_STATE_HOME", ""))
     folder = (root if root.is_absolute() else Path.home() / ".local/state") / "freefall"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)

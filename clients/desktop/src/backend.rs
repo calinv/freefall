@@ -108,7 +108,7 @@ fn visual_event(raw: &str, journal: &Journal) -> Option<Event> {
 }
 
 pub enum Event {
-    DebugUnavailable,
+    DebugNotice(String),
     Ask(Question),
     Ready(bool),
     Verified(String),
@@ -290,7 +290,7 @@ impl Session {
             let out = Output { ctx, tx };
             let notify = out.clone();
             let worker = Worker {
-                journal: Journal::open(log_commands, move || notify.emit(Event::DebugUnavailable)),
+                journal: Journal::open(log_commands, move |message| notify.emit(Event::DebugNotice(message))),
                 out: out.clone(),
                 ctl: ctl.clone(),
                 monitor: Rc::new(RefCell::new(Box::new(Vec::new))),

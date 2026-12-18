@@ -44,15 +44,21 @@ def test_desktop_tool_and_screen_history(monkeypatch, extra):
             tool("freefall", line="click 10 20", goal=None)
             tool("freefall", line='- type "text"')
             tool("freefall", line='type "text"', focused="true")
+            handler = registry.register.call_args.args[3]
+            args = dict(state="visible", goal="enter value", text="Luca")
+            assert "Nothing typed" in handler(dict(args, line="type 450 430", focused=True))
+            assert "Blocked" in handler(dict(args, line="type", focused=False))
             tool("freefall", line="click 10 20\nclick 30 40")
             send.assert_not_called()
             tool("freefall", line="inspect 10 20 30 40", plan=["Inspect", "Fill field"])
             assert messages[-1]["content"][-1]["image_url"]["url"].endswith(",detail")
             tool("freefall", line="click 10 20", plan=["bad\ncaption"])
-            tool("freefall", line='type "text"', focused=True)
+            assert messages[-1]["content"][-1]["image_url"]["url"].endswith(",focused")
+            tool("freefall", line="type", text="text", focused=True)
             assert "task" in messages[0]["content"]
             assert "base64,detail" not in str(messages)
-            assert messages[-3]["content"][-1]["image_url"]["url"].endswith(",focused")
+            assert "base64,focused" not in str(messages)
+            assert "after typing" in messages[-1]["content"][0]["text"]
             assert messages[-1]["content"][-1]["image_url"]["url"].endswith(",typed")
             if extra:
                 tool("freefall", line=extra)

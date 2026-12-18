@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -15,38 +16,63 @@ def number(value):
     return value if type(value) is int and 0 <= value < 2**64 else None
 
 
-def records():
+def log_tail(name):
     root = Path(os.getenv("XDG_STATE_HOME", ""))
     if not root.is_absolute():
         root = Path.home() / ".local/state"
-    for name in ("debug.jsonl", "debug.jsonl.1"):
-        path = root / "freefall" / name
-        if not path.is_file() or path.is_symlink():
+    directory = os.open(root / "freefall", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(directory)
+        if info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise OSError("unsafe state directory")
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY, dir_fd=directory)
+    finally:
+        os.close(directory)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise OSError("unsafe log")
+        start = max(0, info.st_size - MAX_BYTES)
+        stream.seek(start)
+        return start, stream.read(MAX_BYTES).split(b"\n")
+
+
+def records(filename):
+    for name in (filename, filename + ".1"):
+        try:
+            start, lines = log_tail(name)
+        except FileNotFoundError:
             continue
-        with path.open("rb") as stream:
-            start = max(0, os.fstat(stream.fileno()).st_size - MAX_BYTES)
-            stream.seek(start)
-            lines = stream.read(MAX_BYTES).split(b"\n")
         if start:
             del lines[0]  # The first line may have been cut by the size limit.
         for line in reversed(lines):
-            if not line or len(line) > 16384:
+            if not line or (filename == "debug.jsonl" and len(line) > 16384):
                 continue
             try:
                 entry = json.loads(line.decode())
             except (ValueError, RecursionError):
                 continue
-            if isinstance(entry, dict) and entry.get("event") in EVENTS:
+            if isinstance(entry, dict) and isinstance(entry.get("session_id"), str) and entry["session_id"]:
                 yield entry
 
 
-def select(task_id):
+def accepted(task_id):
+    for row in records("commands.jsonl"):
+        candidate = number(row.get("task_id"))
+        if "event" not in row and candidate is not None and (task_id is None or candidate == task_id):
+            return candidate, row["session_id"]
+    return task_id, None
+
+
+def select(task_id, expected_session):
     # The task ID can arrive after begin. Match earlier rows by session and request.
     key = None
     rows = []
-    for row in records():
+    for row in records("debug.jsonl"):
         session, request = row.get("session_id"), number(row.get("request"))
-        if not isinstance(session, str) or request is None:
+        if row.get("event") not in EVENTS or request is None:
+            continue
+        if expected_session is not None and session != expected_session:
             continue
         if key is None and (task_id is None or number(row.get("task_id")) == task_id):
             key = session, request
@@ -88,11 +114,18 @@ def trace(row, cmd, seq):
     for x, y in (("x", "y"), ("x2", "y2")):
         if x in row:
             details.append("JPEG " + point([row[x], row.get(y)]))
+    if verb == "type":
+        chars = number(row.get("chars"))
+        if chars is not None:
+            details.append(f"{chars} caractere")
+        literal = row.get("literal_in_request")
+        if isinstance(literal, bool):
+            details.append(f"text exact în cerere {flag(literal)}")
     if phase == "blocked":
         details.append(
             token(
                 row.get("reason"),
-                "tail navigation unsupported duplicate limit premature stopped denied stale withdrawn",
+                "tail navigation unsupported duplicate limit premature stopped denied stale withdrawn invalid_text",
             )
         )
     print(*details)
@@ -108,6 +141,8 @@ def report(rows):
     outcome = "fără eveniment final"
     for row in rows:
         event = row["event"]
+        if lost := number(row.get("lost_before")):
+            print(f"Jurnal incomplet · {lost} înregistrări pierdute înainte de acest eveniment")
         seq = number(row.get("seq"))
         if event == "frame":
             latest = seq
@@ -143,7 +178,13 @@ def report(rows):
                 error = token(
                     row.get("error"), "declined interrupted missing_mapping budget_or_stale expired input_failed"
                 )
-                print(cmd, "rezultat", status, error if row.get("error") else "")
+                details = [cmd, "rezultat", status]
+                if row.get("error"):
+                    details.append(error)
+                chars = number(row.get("input_chars"))
+                if row.get("ok") is True and chars is not None:
+                    details.append(f"clientul a raportat {chars} caractere pentru tastare")
+                print(*details)
     print(f"Final {outcome} · ultimul capturat {latest if latest is not None else '?'}")
 
 
@@ -152,11 +193,16 @@ def main():
     parser.add_argument("--task-id", type=int, help="Alege ultima cerere cu acest ID de sarcină.")
     args = parser.parse_args()
     try:
-        rows = select(args.task_id)
+        task_id, session = accepted(args.task_id)
+        rows = select(task_id, session)
     except OSError:
         sys.exit("Nu pot citi jurnalul desktop.")
+    if not rows and session is not None:
+        sys.exit(f"Comandă acceptată · task {task_id} · jurnal de depanare incomplet sau lipsă pentru această cerere.")
     if not rows:
         sys.exit("Nu am găsit cererea în debug.jsonl sau în copia sa. Verifică opțiunea Jurnal comenzi.")
+    if rows[0]["event"] != "begin" or not any(row["event"] == "end" for row in rows):
+        print("Jurnal de depanare incomplet pentru această cerere.")
     report(rows)
 
 

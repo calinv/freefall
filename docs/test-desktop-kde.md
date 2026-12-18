@@ -44,3 +44,7 @@ Cu **Hermes Agent**, urmărește **Plan propus** în Istoric la prima acțiune. 
 Pentru ultima cerere vizuală rulează `python3 scripts/inspect-desktop-log.py` din rădăcina proiectului. Pentru o cerere anterioară adaugă `--task-id N`. Verifică dacă punctul propus în imagine corespunde țintei de pe desktop, dacă poziția măsurată a cursorului a ajuns acolo și dacă acțiunea a primit confirmare. Un pas blocat înainte de execuție nu are rezultat de la client. Compară cadrul folosit de agent cu ultimul trimis și cu cel acceptat după acțiune.
 
 Fișierele rămân pe disc după Stop, de obicei în `~/.local/state/freefall/`. `commands.jsonl` poate conține textul comenzilor. `debug.jsonl` păstrează metadatele acțiunilor, fără imagini, audio, text tastat sau nume de taste. Dacă problema ține de conținutul imaginii, verifică previzualizarea înainte de Stop. Evită datele private în timpul probelor.
+
+Toate sesiunile folosesc aceleași fișiere. La rotație, fiecare jurnal înlocuiește unica sa copie anterioară, cu extensia `.1`. Limitele sunt de 1 MiB pentru comenzi și 2 MiB pentru diagnostic, în total 6 MiB cu ambele copii.
+
+La tastare, compară numărul de caractere propuse (`chars`) cu cel din acțiunea confirmată de client (`input_chars`). `literal_in_request` indică dacă textul propus apare exact în cerere. Verifică separat ce a rămas în câmp. Dacă scrierea în jurnalul tehnic se întrerupe, clientul reîncearcă la următorul eveniment și marchează numărul de înregistrări pierdute în `lost_before`.

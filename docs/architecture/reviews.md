@@ -6,6 +6,12 @@
 
 > Recenziile istorice care menționează planificarea sau revizuirea pașilor prin Hermes descriu prototipul retras. Rezultatele respective nu evaluează [Hermes Agent](planning.md).
 
+## Tastarea prin Hermes și jurnalul de diagnostic
+
+Am verificat că agentul poate transmite separat textul și poziția cursorului. Testele acoperă blocarea coordonatelor adăugate la text, păstrarea numerelor cerute explicit, numărarea caracterelor, rotația fișierelor și reluarea jurnalizării după o eroare. Jurnalul original era incomplet, deci nu putem stabili unde s-a dat ultimul clic din acea sesiune.
+
+În două rulări cu Firefox pe un ecran X11 izolat și Hermes cu Qwen3-VL 8B, am verificat rezultatul prin titlul paginii de test. După două clicuri pe Plus, completarea câmpului Nume și un clic pe Minus, pagina a raportat valoarea 1 și numele Luca.
+
 ## Planul Hermes și istoricul din clientul Linux
 
 Am verificat transmiterea planului și a scopului prin același flux de diagnostic folosit pentru coordonate. Testele acoperă alegerea cererii, o încercare blocată, limita de repetări, ștergerea la Stop și excluderea descrierilor din jurnalul tehnic. Planul rămâne separat de comenzile pe care clientul le poate executa.

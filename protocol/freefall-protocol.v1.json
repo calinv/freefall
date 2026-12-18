@@ -580,7 +580,8 @@
         "count": {"type": "integer"},
         "keys": {"type": "string"},
         "chars": {"type": "integer", "minimum": 0},
-        "reason": {"enum": ["tail", "navigation", "unsupported", "duplicate", "limit", "premature", "stopped", "denied", "stale", "withdrawn"]}
+        "literal_in_request": {"type": "boolean", "description": "Whether the proposed typing payload occurs verbatim in the request. This does not verify the field."},
+        "reason": {"enum": ["tail", "navigation", "unsupported", "duplicate", "invalid_text", "limit", "premature", "stopped", "denied", "stale", "withdrawn"]}
       },
       "examples": [
         {"phase": "proposed", "seq": 8, "cmd_id": "c_000000000001", "verb": "click", "source": "model", "ms": 165, "x": 17, "y": 53, "plan": ["Open the calendar", "Find the next meeting"], "goal": "Open the calendar"},
