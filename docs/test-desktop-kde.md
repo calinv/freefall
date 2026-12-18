@@ -1,0 +1,33 @@
+# Probă pe desktopul KDE cu Firefox și Spotify
+
+[Plan consolidat](ROADMAP.md) · [Review-uri](architecture/reviews.md)
+
+## Pregătire
+
+1. Dacă ai deja Freefall deschis, apasă **Stop** și închide clientul. Din rădăcina proiectului pornește `clients/linux/scripts/desktop.sh`. Clientul pornește Brain local la autorizare.
+2. Alege **Qwen3-VL 8B**, **Debug**, șase acțiuni per cerere și un singur monitor. Lasă **Planificator local Hermes** și **Verifică text nou prin AT-SPI** dezactivate pentru prima probă. Pe al doilea monitor poți ține Freefall cu **Ține interfața vizibilă**.
+3. Pe monitorul partajat deschide în Firefox, cu Ctrl+O, fișierul local [voice-demo.html](../clients/linux/scripts/voice-demo.html). Pagina are un contor inițializat la zero și un câmp gol. Așază și Spotify pe acest monitor. Evită datele sensibile, inclusiv notificările.
+4. Selectează fereastra Firefox din Freefall. Confirmă cu `CONTROL`, apoi aprobă sursa și scurtătura de oprire în KDE. Inputul este global. Nu mișca mouse-ul și nu schimba focusul în timpul unei cereri. La nevoie, folosește scurtătura de oprire confirmată în KDE sau Esc de două ori pe X11.
+
+## Comenzi separate în aceeași sesiune
+
+Așteaptă încheierea fiecărei comenzi înainte de următoarea. Verifică rezultatul în aplicație și compară-l cu imaginea și coordonatele din **Debug**.
+
+| Aplicație | Comandă | Rezultat așteptat |
+| --- | --- | --- |
+| Firefox | Mută cursorul în centrul butonului Plus fără clic. | Cursorul ajunge pe Plus. Contorul rămâne la 0. |
+| Firefox | Apasă o singură dată pe Plus. | Un singur clic, contorul arată Valoare 1. |
+| Firefox | Scrie Maria în câmpul Nume. | Câmpul conține Maria o singură dată. Contorul rămâne la 1. |
+| Firefox | Deschide un tab nou. | Apare exact un tab nou în aceeași fereastră. |
+| Spotify | Mută cursorul în centrul butonului de redare sau pauză, fără clic. | Cursorul ajunge în interiorul butonului. Starea redării rămâne aceeași. |
+| Spotify | Dacă se redă muzică, pune-o pe pauză. Dacă este deja pe pauză sau nu ești sigur, nu apăsa nimic. | Când muzica rulează, poziția piesei se oprește. Repetă cererea în pauză și verifică să nu repornească. |
+
+Înaintea probelor Spotify selectează fereastra lui din lista Freefall, fără **Stop**. Partajarea trebuie să rămână activă. Poți folosi **Pas cu pas** pentru a verifica poziția înainte de clic. Dacă propunerea este greșită, refuz-o. Un refuz trebuie să permită o nouă comandă.
+
+## Probe opționale
+
+- **Verificarea rezultatului.** Revino la pagina de test în Firefox, reîncarc-o și verifică să scrie Valoare 0. Fixează fereastra, bifează **Verifică text nou prin AT-SPI**, introdu `Valoare 1` și cere un singur clic pe Plus. Dacă verificarea a reușit, repetă cu aceeași așteptare. Textul este deja prezent, deci comanda trebuie să se oprească înaintea clicului. Dacă Firefox nu expune geometria pe Wayland, notează mesajul și continuă fără opțiune.
+- **Planificarea.** Apasă **Stop**, activează **Planificator local Hermes** cu același Qwen 8B, reîncarcă pagina de test și autorizează noua sesiune. Cere „Apasă o dată pe Plus, apoi scrie Maria în câmpul Nume”. Verifică ordinea, contorul și textul final. Pașii raportați de model pot fi greșiți.
+- **Două monitoare.** Repetă prima probă cu cursorul pornind de pe ecranul nepartajat. Pentru a schimba monitorul partajat, oprește sesiunea, mută fereastra de test pe celălalt ecran și autorizează-l. Compară locul real cu punctul din Debug la fiecare scară de afișare.
+
+Dacă apare o eroare, notează înainte de **Stop** comanda, ora, monitorul, scalarea, numărul cadrului și efectul real. Istoricul vizual se șterge la oprire. **Jurnal comenzi**, opțional înainte de autorizare, păstrează textul pe disc după oprire, de obicei în `~/.local/state/freefall/commands.jsonl`. Evită datele private în jurnal și capturi.

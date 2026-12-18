@@ -15,7 +15,7 @@ Un răspuns pozitiv al clientului confirmă trimiterea inputului. O captură mai
 3. După o cerere încheiată cu input confirmat, clientul cere un cadru nou și repetă verificarea. O potrivire exactă în valoarea unui element sau în titlul unui element care nu este câmp de editare trebuie să aibă centrul în fereastră și în zona partajată. KWin verifică din nou focusul, geometria și suprapunerea la punctul găsit.
 4. [Rezultatul local](../../clients/desktop/src/verification.rs) se afișează cu numărul cadrului. Nu trimitem arborele AT-SPI sau valoarea de verificat ca date suplimentare către Brain. Captura obișnuită poate conține textul afișat. Citirea are o limită de cinci secunde per proces auxiliar și nu schimbă setarea de accesibilitate a desktopului.
 
-Verificarea observă o schimbare între două citiri. Nu demonstrează cauzalitatea sau persistența după reîncărcare. Textul tranzitoriu poate dispărea înainte de citirea finală. Unele aplicații Wayland nu publică poziții globale utilizabile. Rezultatul rămâne local în această etapă și nu declanșează o nouă acțiune.
+Verificarea observă o schimbare între două citiri. Nu demonstrează cauzalitatea sau persistența după reîncărcare. Textul tranzitoriu poate dispărea înainte de citirea finală. Unele aplicații Wayland nu publică poziții globale utilizabile. Înainte de finalizare, Brain solicită verificarea printr-un identificator unic. Clientul răspunde cu identificatorul, numărul cadrului și rezultatul boolean. O confirmare validă încheie ultimul pas cu sursa accesibilitate. O verificare neconcludentă oprește cererea fără repetarea inputului.
 
 ## Verdictul propus pentru scenarii
 

@@ -112,6 +112,22 @@ eight descriptions of 1–200 characters each. The first `completed` steps
 are done. This count cannot exceed the list length. The plan is for
 display only and grants no input authority.
 
+For owner-authenticated Linux Drive sessions with screen capture, a client
+advertising `visual.verify` may receive `visual_verification: true` in
+`session.created`. It can then opt in for one request by including
+`visual_verify: true` alongside `visual_action_limit` in `input.text.append`.
+The expected text and accessibility tree stay on the client. Ordinary
+screenshots may contain the visible text.
+
+Before completing a checked request, the brain sends `visual.verify` with
+a unique `request_id`. The client disarms input, sends a fresh frame and
+metadata, checks the selected window and replies with `visual.verified`.
+The reply echoes the ID and includes `matched` and `frame_seq`. A match
+requires a nonzero sequence for the latest frame on the same display,
+captured after the reference frame and the last input. A negative reply
+may use zero if no frame was sent. A timeout or mismatch ends the request
+without another input. A late reply cannot confirm another request.
+
 For Linux sessions in background mode with private app capture, the brain
 advertises `element_actions: true` in `session.created`. An interactive
 client waits for this flag before sharing frames or submitting a task.

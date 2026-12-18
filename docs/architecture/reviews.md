@@ -4,9 +4,20 @@
 
 Înainte de următoarea pereche revizuim împreună comportamentul celor două componente. Verificăm ce se întâmplă la succes, refuz, întrerupere și pierderea țintei. Căutăm regresii în fluxul vizual implicit, probleme de compatibilitate și date private care ar putea ajunge în protocol sau jurnal. Înregistrăm corecțiile, testele și ce necesită încă o probă manuală.
 
-## Adaptorul de ferestre și verificarea locală AT-SPI
+## Etapele 1 și 2 · Starea cererii și adaptorul de ferestre
+
+Am revizuit împreună bugetul cererii și permisiunile adaptorului. Brain păstrează consumul între pași, iar clientul reverifică fereastra și punctul de input înainte de execuție. Testele acoperă pierderea controlului, selecția fără activare, o operație indisponibilă și lipsa unei observații după input. Scurtăturile directe mai au o cale separată de execuție, iar originea cererii nu este încă unificată între toate modurile.
+
+## Etapele 3 și 4 · Controlul vizual și verificarea locală AT-SPI
 
 - **Suprapunere.** Verificarea unui punct folosea filtrul ferestrelor eligibile pentru selecție. Un panou sau o notificare putea acoperi punctul. Am separat cele două filtre și am adăugat probe cu ferestre suprapuse, meniuri și indicii pasive.
 - **Monitoare decalate.** Dreptunghiul comun includea spațiul dintre ecrane. Clientul cere acum ca centrul ferestrei și punctele verificate pentru input sau pentru AT-SPI să fie pe un monitor partajat. Reconfirmă configurația înainte de verificarea țintei, inclusiv după deplasarea cursorului.
 - **Dovezi.** Citirea inițială incompletă, schimbarea procesului și lipsa unei capturi proaspete opresc confirmarea. Am identificat o limită între componente. Brain putea finaliza planul înaintea rezultatului local. Următoarea pereche mută verificarea înainte de finalizare.
 - **Probe.** Teste KWin simulate, client Rust, verificare GTK și clicuri reale în Xvfb. Rămân de măsurat pe Wayland geometria raportată de fiecare aplicație și efectul suprafețelor cu regiuni de input personalizate.
+
+## Integrarea etapelor 4 și 5 · Rezultatul în Brain și revizuirea planului Hermes
+
+- **Finalizare prematură.** Brain putea scrie succes în telemetrie înainte de răspunsul local. Verificarea se încheie acum sub aceeași blocare a execuției, înainte de înregistrarea verdictului și înainte de finalizarea ultimului pas.
+- **Cadre și întreruperi.** O secvență mai mare putea indica o captură veche. Cerem un timp de captură ulterior cadrului de referință și inputului. Clientul reverifică termenul și preluarea controlului după citirea AT-SPI. Răspunsurile expirate, duplicate sau cu un identificator greșit nu pot confirma pasul.
+- **Repetări.** După revizuire, Brain blochează și reluarea exactă a primei acțiuni dintr-un pas care a trimis mai multe comenzi. Anularea în timpul planificării păstrează bugetul consumat. O verificare nereușită nu pornește replanificarea. Rămâne posibil ca modelul să propună o acțiune echivalentă la alte coordonate.
+- **Probe.** 554 teste Python și 226 teste Rust trecute, cinci verificări GTK și proba de integrare în Xvfb, șase probe Hermes cu Qwen 8B local. Cinci folosesc imagini sintetice, iar una verifică doar revizuirea obiectivelor rămase. Compilarea desktop Linux, Clippy și Ruff au trecut. Rămân [probele manuale pe KDE](../test-desktop-kde.md) și compilarea nativă pe macOS.

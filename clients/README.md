@@ -220,7 +220,10 @@ selection. If the text already exists or the initial check is inconclusive,
 the client stops before sending application input.
 
 After input, the desktop takes a fresh frame, checks the same window and
-reports whether the text appeared. No check triggers a second click.
+reports whether the text appeared. Brain waits for that result before
+marking the final step complete. The verification reply contains a
+one-time ID, a frame number and a boolean. A mismatch, stale frame or
+timeout ends the request without a second click.
 Only the local helper reads the accessibility tree. It leaves the desktop
 accessibility setting unchanged. The ordinary screen capture still includes
 visible text. Wayland apps that omit global coordinates may be unverifiable.
@@ -246,9 +249,15 @@ the planner. The checkbox resets when the session ends.
 
 Direct shortcuts, local window selection, constrained browser navigation,
 and hover-only requests keep their existing execution paths.
-Other visual requests use one plan of up to eight milestones. If planning
+Other visual requests start with a plan of up to eight milestones. If planning
 fails, Freefall stops the request before posting input. It never grants
 Hermes access to the general Freefall MCP server.
+
+After two consecutive unusable model replies on an untouched milestone,
+Brain may ask the same local planner once to revise the remaining goals.
+Completed goals and the original budgets carry over. A refusal, an
+uncertain action or a failed text check cannot trigger a revision.
+See the [KDE desktop checks](../docs/test-desktop-kde.md) for a manual trial.
 
 See the [implementation and evaluation plan](../docs/ROADMAP.md) and [shared architecture](../docs/architecture/README.md).
 
