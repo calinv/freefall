@@ -269,6 +269,7 @@ impl PipeWireFrames {
                 };
                 let first_frame = ready_tx.clone();
                 let failed = ready_tx.clone();
+                let cached_frame = shared.clone();
                 let listener = stream
                     .add_local_listener_with_user_data(Negotiated {
                         format: None,
@@ -276,6 +277,13 @@ impl PipeWireFrames {
                         linear: false,
                     })
                     .state_changed(move |_, _, _, new| {
+                        // Never reuse the last screenshot after the user ends sharing.
+                        use pw::stream::StreamState;
+                        if matches!(new, StreamState::Error(_) | StreamState::Unconnected)
+                            && let Ok(mut frame) = cached_frame.lock()
+                        {
+                            *frame = None;
+                        }
                         // Format negotiation failing ("no more input formats",
                         // public #1495) ends here; no frame would ever come.
                         if let pw::stream::StreamState::Error(e) = new {

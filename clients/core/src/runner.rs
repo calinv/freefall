@@ -202,11 +202,71 @@ pub fn run_with_output(
     client_name: &str,
     a: &Args,
     backends: Backends,
-    mut hooks: RunHooks,
+    hooks: RunHooks,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
+    let mut c = connect(client_name, a, backends, hooks, &mut output, a.text.is_some())?;
+    if let Some(text) = &a.text {
+        run_task(&mut c, a.seconds, text, &mut output)?;
+    }
+    Ok(())
+}
+
+pub fn check_interactive(a: &Args) -> Result<(), String> {
+    if a.text.is_some() {
+        return Err("--interactive reads requests from stdin, omit --text".into());
+    }
+    match a.mode {
+        Mode::DryRun => Ok(()),
+        Mode::Background if a.private.as_ref().is_some_and(|s| !s.trim().is_empty()) => Ok(()),
+        _ => Err("--interactive requires dry-run or background with --private APP".into()),
+    }
+}
+
+/// Keep the same capture scope, recipients and connection until EOF or stop.
+/// The caller waits for the next request while polling the stop monitor.
+pub fn run_interactive(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    hooks: RunHooks,
+    mut output: impl FnMut(String),
+    mut next: impl FnMut(&mut Client<WsTransport>) -> Result<Option<String>, String>,
+) -> Result<(), String> {
+    check_interactive(a)?;
+    let mut c = connect(client_name, a, backends, hooks, &mut output, true)?;
+    if a.mode == Mode::Background {
+        c.interactive_action = Some(false);
+    }
+    while !c.stopped() {
+        let Some(text) = next(&mut c)? else { break };
+        c.poll_user()?;
+        if c.stopped() {
+            break;
+        }
+        // A terminal task refusal ends this request. A new action still
+        // requires a new input line. Transport errors and timeouts are fatal.
+        match run_task(&mut c, a.seconds, &text, &mut output) {
+            Err(e) if e == TASK_STOPPED => output(format!("{e}; waiting for a new request")),
+            result => result?,
+        }
+        c.results.clear();
+        c.said.clear();
+        c.labels.clear();
+    }
+    Ok(())
+}
+
+fn connect(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    mut hooks: RunHooks,
+    mut output: impl FnMut(String),
+    will_capture: bool,
+) -> Result<Client<WsTransport>, String> {
     // Don't submit a task the client would abandon at once.
-    if a.text.is_some() && a.seconds == 0 {
+    if will_capture && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
     let mut cfg = ClientConfig::new(client_name);
@@ -248,10 +308,10 @@ pub fn run_with_output(
     // Start menu check) only checks the connection and sends no frame. The
     // binaries give such a run the fake backends, so no screen backend (on
     // Wayland, the screen-share dialog) is even opened.
-    let Some(text) = &a.text else {
+    if !will_capture {
         output(NO_SCREEN_SENT.into());
-        return Ok(());
-    };
+        return Ok(c);
+    }
     // Real runs: the user accepts the recipients before the first frame.
     if let Some(gate) = &mut hooks.consent {
         // A brain on another machine receives the screen itself.
@@ -259,6 +319,15 @@ pub fn run_with_output(
         recipients.extend(disclosure::brain_recipient(&a.brain));
         gate.check(&recipients, &mut output)?;
     }
+    Ok(c)
+}
+
+fn run_task(
+    c: &mut Client<WsTransport>,
+    seconds: u64,
+    text: &str,
+    mut output: impl FnMut(String),
+) -> Result<(), String> {
     let sent = c.capture_once()?;
     for line in log_lines("capture", c.log.drain(..)) {
         output(line);
@@ -266,15 +335,32 @@ pub fn run_with_output(
     if !sent {
         // A refused first capture (Private-mode plan or guard) used to leave
         // no trace: the run exited 0 with nothing on screen (#793).
+        if c.interactive_action.is_some() {
+            return Err("no fresh frame from the target app; stopping without acting".into());
+        }
         output("first capture sent no frame".into());
     }
     c.send_text(text)?;
+    if let Some(allowed) = &mut c.interactive_action {
+        *allowed = true;
+    }
     let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    let outcome = wait_for_task(c, Duration::from_secs(seconds), || start.elapsed());
+    if let Some(allowed) = &mut c.interactive_action {
+        *allowed = false;
+    }
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
     for r in &c.results {
+        if c.interactive_action.is_some()
+            && let Some(data) = &r.observed
+            && let Some(via @ ("ax-press" | "ax-insert")) = data["via"].as_str()
+        {
+            let el = &data["element"];
+            let name = el["title"].as_str().or_else(|| el["label"].as_str()).unwrap_or("");
+            output(format!("action: {via} {name:?}"));
+        }
         output(format!(
             "{} ok={} {}",
             r.cmd_id,
@@ -322,6 +408,8 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
         .collect()
 }
 
+const TASK_STOPPED: &str = "task stopped";
+
 /// Answer the brain until the task ends. `Ok` when it is done or the user
 /// pressed Esc twice (their own stop, reported as a line); an error when the
 /// brain stopped it or `budget` ran out. Polls take the remaining budget, so a
@@ -348,7 +436,7 @@ fn wait_for_task<T: Transport>(
         match event {
             Some(BrainEvent::TaskUpdated(t)) => match t.state.as_str() {
                 "done" => return Ok(()),
-                "stopped" => return Err("task stopped".into()),
+                "stopped" => return Err(TASK_STOPPED.into()),
                 _ => {}
             },
             // The brain refused the request before any task existed: no task
@@ -594,6 +682,32 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("freefall-runner-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.join(consent::FILE)
+    }
+
+    #[test]
+    fn interactive_requests_share_one_session_and_capture_again_for_each_task() {
+        use crate::protocol::ev;
+
+        let (url, brain) = stub_brain(anthropic_brain());
+        let a = parse_args(&s(&["--brain", &url])).unwrap();
+        let path = consent_file("interactive");
+        let (hooks, asked) = real_hooks(&path, &[Some("\n")]);
+        let mut requests = ["first", "second"].into_iter();
+        run_interactive(
+            "test",
+            &a,
+            fakes::backends(None).0,
+            hooks,
+            |_| {},
+            |_| Ok(requests.next().map(String::from)),
+        )
+        .unwrap();
+        let got = brain.join().unwrap();
+        assert_eq!(asked.borrow().len(), 1);
+        assert_eq!(got.frames, 2);
+        let count = |kind: &str| got.kinds.iter().filter(|k| k.as_str() == kind).count();
+        assert_eq!(count(ev::SESSION_CREATE), 1);
+        assert_eq!(count(ev::INPUT_TEXT_APPEND), 2);
     }
 
     #[test]

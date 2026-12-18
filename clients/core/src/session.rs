@@ -140,6 +140,9 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
+    /// Interactive background only. Closed while idle, consumed before the
+    /// OS call because even a failed reply can mean the app already acted.
+    pub(crate) interactive_action: Option<bool>,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -174,6 +177,7 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            interactive_action: None,
             monitor: None,
             log: Vec::new(),
             said: Vec::new(),
@@ -530,6 +534,9 @@ impl<T: Transport> Client<T> {
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        if self.interactive_action.is_some() && !line.is_element() {
+            return Err("interactive background supports only element actions".into());
+        }
         if line.is_element() {
             return self.run_element(c, &line);
         }
@@ -712,6 +719,11 @@ impl<T: Transport> Client<T> {
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
+        if let Some(allowed) = &mut self.interactive_action
+            && !std::mem::take(allowed)
+        {
+            return Err("one element action per interactive request; do not retry".into());
+        }
         let via = self.b.ax.act(target, &current, &action)?;
         Ok(json!({ "via": via, "element": read_back }))
     }
@@ -789,6 +801,45 @@ impl<T: Transport> Drop for Client<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interactive_background_only_allows_one_element_action_while_armed() {
+        use crate::privacy::AxNode;
+        use crate::runner::FAKE_TARGET;
+
+        let (transport, _brain) = crate::transport::mem_pair();
+        let (backends, handles) = crate::fakes::backends(Some(FAKE_TARGET));
+        let mut cfg = ClientConfig::new("freefall-linux/0.3");
+        cfg.mode = Mode::Background;
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: FAKE_TARGET,
+            name: "test".into(),
+        };
+        let mut c = Client::new(cfg, transport, backends);
+        handles.tree.borrow_mut().push(AxNode {
+            role: "button".into(),
+            title: Some("Plus".into()),
+            enabled: true,
+            owner: Some(FAKE_TARGET),
+            rect: [100, 100, 80, 30],
+            ..Default::default()
+        });
+        assert!(c.capture_once().unwrap());
+        let press = serde_json::from_value(json!({
+            "cmd_id": "c1", "line": "press #1", "frame_seq": 1,
+            "mode": "background", "element": {"table": "t1", "n": 1}
+        }))
+        .unwrap();
+        c.interactive_action = Some(false);
+        assert!(c.run(&press).is_err());
+        for expected in 1..=2 {
+            c.interactive_action = Some(true);
+            assert!(c.run(&press).is_ok());
+            assert!(c.run(&press).is_err());
+            assert_eq!(handles.acted.borrow().len(), expected);
+        }
+    }
 
     #[test]
     fn a_refusal_hint_needs_one_unambiguous_input_family() {

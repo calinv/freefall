@@ -148,6 +148,11 @@ pub fn take_max_width(args: Vec<String>) -> Result<(Vec<String>, Option<u32>), S
 
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
+    let (backends, hooks) = real_session(a, Gate::terminal(a.yes))?;
+    runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
+}
+
+fn real_session(a: &Args, gate: Gate) -> Result<(Backends, RunHooks), String> {
     let real = real_backends(a.mode, a.private.as_deref())?;
     let monitor = require_monitor(a.mode, real.monitor).map_err(|why| with_cause(why, real.monitor_error))?;
     let hooks = RunHooks {
@@ -155,10 +160,67 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
         // What is shared, printed once the user said yes.
-        consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
+        consent: Some(gate.sharing(disclosure(a))),
         owner_token: None,
     };
-    runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
+    Ok((real.backends, hooks))
+}
+
+/// Stdin carries requests, never consent. Only readiness goes to stdout so
+/// text from the model cannot impersonate the end of a request.
+fn interactive(a: &Args) -> Result<(), String> {
+    use freefall_client_core::session::Client;
+    use freefall_client_core::transport::WsTransport;
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::mpsc::{TryRecvError, sync_channel};
+    use std::time::Duration;
+
+    runner::check_interactive(a)?;
+    let (backends, hooks) = if a.fake {
+        (fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0, RunHooks::fake())
+    } else {
+        let gate = Gate::new(
+            freefall_client_core::consent::default_path(),
+            a.yes,
+            Box::new(|question| {
+                let mut tty = BufReader::new(std::fs::File::open("/dev/tty").ok()?);
+                eprint!("{question}");
+                let mut line = String::new();
+                (tty.read_line(&mut line).ok()? > 0).then_some(line)
+            }),
+        );
+        real_session(a, gate)?
+    };
+    let (tx, rx) = sync_channel(1);
+    // Start reading after consent, even when stdin and /dev/tty are the same.
+    let mut sender = Some(tx);
+    let next = |c: &mut Client<WsTransport>| {
+        if let Some(tx) = sender.take() {
+            std::thread::spawn(move || {
+                for line in std::io::stdin().lock().lines() {
+                    let Ok(line) = line else { break };
+                    if !line.trim().is_empty() && tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        writeln!(std::io::stdout(), "ready").map_err(|e| e.to_string())?;
+        loop {
+            c.poll_user()?;
+            if c.stopped() {
+                return Ok(None);
+            }
+            match rx.try_recv() {
+                Ok(text) => return Ok(Some(text)),
+                Err(TryRecvError::Disconnected) => return Ok(None),
+                Err(TryRecvError::Empty) => {
+                    c.pump(Duration::from_millis(100))?;
+                }
+            }
+        }
+    };
+    runner::run_interactive(CLIENT_NAME, a, backends, hooks, |line| eprintln!("{line}"), next)
 }
 
 /// The core's `UserMonitor`: the session polls it between brain messages and
@@ -181,16 +243,21 @@ pub fn main() -> i32 {
     if let Some(width) = max_width {
         pixels::set_frame_width(width);
     }
-    let a = match runner::parse_args(&args) {
+    let requests = args.first().is_some_and(|arg| arg == "--interactive");
+    let a = match runner::parse_args(&args[usize::from(requests)..]) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
             if e.starts_with("usage:") || e.contains("\nusage:") {
                 eprintln!("{MAX_WIDTH_USAGE}");
+                eprintln!("       --interactive as first flag: one request per line (dry-run or background --private APP)");
             }
             return 2;
         }
     };
+    if requests {
+        return runner::exit_code(interactive(&a));
+    }
     let print = |line: String| println!("{line}");
     // A run without --text only checks the connection: it builds no screen
     // backend at all (on Wayland that would open the screen-share dialog and

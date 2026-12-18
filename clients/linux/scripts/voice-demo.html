@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ro"><meta charset="utf-8"><title>Freefall • 0</title>
+<style>
+body{font:20px system-ui;color:#172447;background:#f2f6ff;margin:8vh auto;width:min(90%,620px)}
+main{padding:42px;background:white;border-radius:26px;box-shadow:0 12px 40px #19345610}
+h1{font-size:30px;margin-top:0}button,input{font:inherit;border:1px solid #bdcbe8;border-radius:12px;padding:14px}
+button{color:white;background:#235cce;cursor:pointer;margin-right:8px}button+button{background:#37415e}
+input{display:block;width:90%;margin-top:8px}output{display:block;margin:24px 0;font-weight:bold}
+</style>
+<main><h1>Freefall · Test vocal</h1>
+<button>Plus</button><button>Minus</button>
+<output>Valoare 0</output>
+<label>Nume<input autocomplete="off"></label>
+</main>
+<script>
+let count=0;
+const input=document.querySelector('input');
+function update(){
+ document.querySelector('output').textContent='Valoare '+count;
+ document.title='Freefall • '+count+' • '+input.value;
+}
+document.querySelectorAll('button').forEach((b,i)=>b.onclick=()=>{count+=i?-1:1;update()});
+input.oninput=update;
+</script></html>
