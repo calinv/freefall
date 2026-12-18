@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from clients.linux.scripts import console, workspace
+from clients.linux.scripts.window_system import KWin, OPERATIONS
 from clients.linux.scripts.desktop_apps import App
 from freefall.server.interactive import visual_shortcut
 
@@ -33,7 +34,8 @@ def desktop(monkeypatch):
             state["windows"] = [w for w in state["windows"] if w["id"] != kw["id"]]
         return {"ok": True}
 
-    monkeypatch.setattr(workspace, "kwin", kwin)
+    monkeypatch.setattr(KWin, "operations", lambda self: OPERATIONS)
+    monkeypatch.setattr(KWin, "request", staticmethod(kwin))
     monkeypatch.setattr(workspace, "started", lambda pid: pid + 100)
     monkeypatch.setattr(workspace.time, "sleep", lambda _: None)
     monkeypatch.setattr(workspace.desktop_apps, "apps", lambda: [App("firefox.desktop", "Firefox")])

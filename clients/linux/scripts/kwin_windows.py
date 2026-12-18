@@ -27,22 +27,83 @@ function region(rect) {
     return [rect.x, rect.y, rect.width, rect.height];
 }
 
-function execute(request) {
-    if (request.action === "monitors") {
-        const screens = workspace.screens;
-        const monitors = [];
-        const error = "Nu pot identifica monitoarele active.";
-        if (!screens || !screens.length)
-            return {error};
-        for (let i = 0; i < screens.length; ++i) {
-            const output = screens[i];
-            if (!output || typeof output.name !== "string" || !output.name.trim() || !validFrame(output.geometry))
-                return {error};
-            monitors.push({name: output.name, region: region(output.geometry)});
-        }
-        return {monitors};
+function read(probe) {
+    try {
+        return probe();
+    } catch (error) {
+        return undefined;
     }
-    const desktop = workspace.currentDesktop.id;
+}
+
+function readStack() {
+    const stack = workspace.stackingOrder;
+    if (!stack || !Number.isInteger(stack.length) || stack.length <= 0)
+        return null;
+    const seen = new Set();
+    const order = [];
+    for (let i = 0; i < stack.length; ++i) {
+        const w = stack[i];
+        if (!w || typeof w.managed !== "boolean" || !w.internalId || seen.has(String(w.internalId)))
+            return null;
+        seen.add(String(w.internalId));
+        order.push(w);
+    }
+    return order;
+}
+
+function readMonitors() {
+    const screens = workspace.screens;
+    if (!screens || !Number.isInteger(screens.length) || screens.length <= 0)
+        return null;
+    const monitors = [];
+    for (let i = 0; i < screens.length; ++i) {
+        const output = screens[i];
+        if (!output || typeof output.name !== "string" || !output.name.trim() || !validFrame(output.geometry))
+            return null;
+        monitors.push({name: output.name, region: region(output.geometry)});
+    }
+    return monitors;
+}
+
+// Read only the APIs needed for this request. A probe checks them all.
+function capabilities(action) {
+    const operations = [];
+    const probe = action === "capabilities";
+    const monitors = (probe || action === "monitors") && read(readMonitors);
+    const desktop = action !== "monitors" && read(() => workspace.currentDesktop.id);
+    const list = desktop && action !== "stack" && read(() => workspace.windowList());
+    const stack = desktop && (probe || action === "stack" || action === "check_points") && read(readStack);
+    // A session can expose activeWindow even when nothing has focus.
+    const active = desktop ? read(() => workspace.activeWindow) : undefined;
+    const windows = list && typeof list.filter === "function";
+    if (windows) operations.push("list");
+    if (stack) operations.push("stack");
+    if (monitors) operations.push("monitors");
+    if (windows) {
+        operations.push("window_region");
+        if (active !== undefined) {
+            operations.push("geometry");
+            if (stack) operations.push("check_points");
+            operations.push("activate");
+        }
+        operations.push("minimize", "close");
+    }
+    return {operations, monitors, desktop, list, stack, active};
+}
+
+function execute(request) {
+    const {operations, monitors, desktop, list, stack, active} = capabilities(request.action);
+    if (request.action === "capabilities")
+        return {operations};
+    if (operations.indexOf(request.action) === -1) {
+        if (request.action === "monitors")
+            return {error: "Nu pot identifica monitoarele active."};
+        if (!stack && (request.action === "stack" || request.action === "check_points"))
+            return {error: "Nu pot confirma ordinea ferestrelor."};
+        return {error: "Operația nu este disponibilă în această sesiune KWin."};
+    }
+    if (request.action === "monitors")
+        return {monitors};
     const activity = workspace.currentActivity;
     const inScope = w =>
         w.managed && !w.deleted && (w.normalWindow || w.dialog || w.utility) &&
@@ -51,9 +112,6 @@ function execute(request) {
     const usable = w => w.pid > 0 && w.internalId && inScope(w);
     let windows;
     if (request.action === "stack") {
-        const stack = workspace.stackingOrder;
-        if (!stack || !stack.length)
-            return {error: "Nu pot confirma ordinea ferestrelor."};
         const [x, y, width, height] = request.region;
         const visible = [], minimized = [];
         for (let i = stack.length - 1; i >= 0; --i) {
@@ -67,10 +125,10 @@ function execute(request) {
         }
         windows = visible.concat(minimized);
     } else {
-        windows = workspace.windowList().filter(usable);
+        windows = list.filter(usable);
     }
     if (request.action === "list" || request.action === "stack") {
-        return {desktop, active: workspace.activeWindow ? String(workspace.activeWindow.internalId) : "", windows: windows.map(w => ({
+        return {desktop, active: active ? String(active.internalId) : "", windows: windows.map(w => ({
             id: String(w.internalId),
             pid: w.pid,
             app: String(w.resourceClass || w.desktopFileName || ""),
@@ -93,7 +151,6 @@ function execute(request) {
         return {ok: true, region: region(frame)};
     }
     if (request.action === "check_points" || request.action === "geometry") {
-        const active = workspace.activeWindow;
         if (!active || String(active.internalId) !== request.id || active.pid !== request.pid || target.minimized)
             return {error: "Fereastra aleasă nu este în prim-plan."};
         const frame = target.frameGeometry;
@@ -104,22 +161,22 @@ function execute(request) {
             result.region = region(frame);
         if (request.action === "geometry")
             return result;
-        if (!request.points.every(p => contains(frame, p)))
+        const points = request.points;
+        if (!Array.isArray(points) || points.length < 1 || points.length > 2 ||
+                !points.every(p => Array.isArray(p) && p.length === 2 &&
+                    p.every(Number.isFinite) && contains(frame, p)))
             return {error: "Nu pot confirma poziția în fereastra aleasă."};
         // KWin orders windows from bottom to top. A covering window may lack a PID.
-        const stack = workspace.stackingOrder;
-        if (stack) {
-            const index = stack.findIndex(w => String(w.internalId) === request.id && w.pid === request.pid);
-            if (index < 0)
-                return {error: "Nu pot confirma ordinea ferestrelor."};
-            for (let i = index + 1; i < stack.length; ++i) {
-                const w = stack[i];
-                if (!inScope(w) || w.minimized || w.hidden || w.opacity === 0)
-                    continue;
-                const other = w.frameGeometry;
-                if (!validFrame(other) || request.points.some(p => contains(other, p)))
-                    return {error: "O altă fereastră poate acoperi poziția aleasă."};
-            }
+        const index = stack.findIndex(w => String(w.internalId) === request.id && w.pid === request.pid);
+        if (index < 0)
+            return {error: "Nu pot confirma ordinea ferestrelor."};
+        for (let i = index + 1; i < stack.length; ++i) {
+            const w = stack[i];
+            if (!inScope(w) || w.minimized || w.hidden || w.opacity === 0)
+                continue;
+            const other = w.frameGeometry;
+            if (!validFrame(other) || points.some(p => contains(other, p)))
+                return {error: "O altă fereastră poate acoperi poziția aleasă."};
         }
         try {
             const pos = workspace.cursorPos;
@@ -167,7 +224,7 @@ def valid_points(points):
 
 def validate(request):
     if isinstance(request, dict):
-        if request in ({"action": "list"}, {"action": "monitors"}):
+        if request in ({"action": "list"}, {"action": "monitors"}, {"action": "capabilities"}):
             return
         if request.get("action") == "stack":
             keys = {"action", "region"}

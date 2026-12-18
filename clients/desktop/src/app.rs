@@ -57,7 +57,7 @@ fn matches(a: &Value, b: &Value) -> bool {
     ["id", "pid", "start", "desktop"].iter().all(|k| a[*k] == b[*k])
 }
 // Only application identifiers cross the socket. Window titles, PIDs and
-// KWin identities stay here and are checked again before raising a window.
+// window identities stay here and are checked again before raising a window.
 fn window_query(request: &Value, catalog: &Value) -> Result<VisualResolve, String> {
     let windows = catalog["windows"].as_array().ok_or("Lista ferestrelor lipsește.")?;
     if windows.len() > 256 {
@@ -170,8 +170,63 @@ impl Target {
     }
 }
 
+const CONTROL_OPS: [&str; 7] = [
+    "list",
+    "monitors",
+    "stack",
+    "geometry",
+    "window_region",
+    "check_points",
+    "activate",
+];
+
+#[derive(Default, Clone, Copy)]
+struct Capabilities {
+    control: bool,
+    minimize: bool,
+    close: bool,
+}
+
+impl Capabilities {
+    fn from_operations(operations: &Value) -> Self {
+        let has = |op: &str| operations.as_array().is_some_and(|ops| ops.iter().any(|v| v == op));
+        Self {
+            control: CONTROL_OPS.into_iter().all(has),
+            minimize: has("minimize"),
+            close: has("close"),
+        }
+    }
+
+    fn check(&self, action: &str) -> Result<(), String> {
+        match action {
+            _ if !self.control => Err("Controlul ferestrelor nu este disponibil pe acest desktop.".into()),
+            "minimize" if !self.minimize => Err("Acest desktop nu permite minimizarea ferestrelor.".into()),
+            "close" if !self.close => Err("Acest desktop nu permite închiderea ferestrelor.".into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn discover(mut call: impl FnMut(Value) -> Result<Value, String>) -> Result<Value, String> {
+    let info = call(json!({"op":"capabilities"}))?;
+    let operations = &info["operations"];
+    if !operations.as_array().is_some_and(|ops| ops.iter().any(|v| v == "list")) {
+        return Err("Acest desktop nu permite listarea și controlul ferestrelor.".into());
+    }
+    let mut list = call(json!({"op":"list","pid":std::process::id()}))?;
+    if !list["windows"].is_array() {
+        return Err("Lista ferestrelor lipsește.".into());
+    }
+    if Capabilities::from_operations(operations).control {
+        list["monitors"] = call(json!({"op":"monitors"}))?["monitors"].take();
+    }
+    list["operations"] = operations.clone();
+    Ok(list)
+}
+
 #[derive(Default)]
 pub struct App {
+    capabilities: Capabilities,
     windows: Vec<Value>,
     screens: Vec<Selection>,
     screen: usize,
@@ -251,13 +306,52 @@ impl App {
         });
     }
     fn refresh(&mut self, ctx: &Context) {
-        self.job(ctx, || {
-            let mut list = bridge(json!({"op":"list","pid":std::process::id()}))?;
-            list["monitors"] = bridge(json!({"op":"monitors"}))?["monitors"].take();
-            Ok(list)
-        })
+        self.refresh_with(ctx, bridge)
+    }
+    fn refresh_with(&mut self, ctx: &Context, call: impl FnMut(Value) -> Result<Value, String> + Send + 'static) {
+        self.capabilities = Capabilities::default();
+        self.windows.clear();
+        self.window_action = None;
+        self.job(ctx, move || discover(call))
+    }
+    fn apply_windows(&mut self, list: &Value) -> Result<(), String> {
+        self.windows = list["windows"].as_array().ok_or("Lista ferestrelor lipsește.")?.clone();
+        let caps = Capabilities::from_operations(&list["operations"]);
+        caps.check("activate")?;
+        let desktop = label(list, "desktop");
+        if desktop.is_empty() || (self.session.is_some() && desktop != self.desktop) {
+            return Err("Spațiul de lucru nu poate fi confirmat. Actualizează ferestrele.".into());
+        }
+        let screens = Selection::choices(&list["monitors"])?;
+        if self.session.is_none() {
+            self.desktop = desktop;
+            self.screen = self
+                .screens
+                .get(self.screen)
+                .and_then(|old| screens.iter().position(|s| s == old))
+                .unwrap_or(0);
+            self.screens = screens;
+        }
+        self.capabilities = caps;
+        if self
+            .target
+            .window()
+            .is_some_and(|w| !self.windows.iter().any(|a| matches(a, w)))
+        {
+            self.target = Target::Missing;
+            self.status("Fereastra aleasă s-a închis. Alege din nou.", true);
+        } else if self.warning {
+            self.status("Lista ferestrelor a fost actualizată.", false);
+        }
+        Ok(())
+    }
+    fn can_control(&self) -> bool {
+        self.capabilities.control && !self.screens.is_empty() && !self.desktop.is_empty()
     }
     fn select(&mut self, ctx: &Context, target: Target) {
+        if !self.can_control() {
+            return;
+        }
         self.target = target;
         if self.session.is_none() {
             if self.hermes {
@@ -326,6 +420,10 @@ impl App {
         self.status("Se oprește sesiunea…", false);
     }
     fn run_window_action(&mut self, ctx: &Context, op: &'static str, window: Value) {
+        if let Err(e) = self.capabilities.check(op) {
+            self.status(e, true);
+            return;
+        }
         if op == "switch" {
             if let Some(session) = &self.session
                 && self.ready
@@ -373,31 +471,8 @@ impl App {
                 match result {
                     Err(e) => self.status(e, true),
                     Ok(v) if v["windows"].is_array() => {
-                        if self.session.is_none() {
-                            self.desktop = label(&v, "desktop");
-                            match Selection::choices(&v["monitors"]) {
-                                Ok(screens) => {
-                                    self.screen = self
-                                        .screens
-                                        .get(self.screen)
-                                        .and_then(|old| screens.iter().position(|s| s == old))
-                                        .unwrap_or(0);
-                                    self.screens = screens;
-                                }
-                                Err(e) => {
-                                    self.screens.clear();
-                                    self.status(e, true);
-                                }
-                            }
-                        }
-                        self.windows = v["windows"].as_array().unwrap().clone();
-                        if self
-                            .target
-                            .window()
-                            .is_some_and(|w| !self.windows.iter().any(|a| matches(a, w)))
-                        {
-                            self.target = Target::Missing;
-                            self.status("Fereastra aleasă s-a închis. Alege din nou.", true);
+                        if let Err(e) = self.apply_windows(&v) {
+                            self.status(e, true);
                         }
                     }
                     Ok(v) if v["action"] == "task" => self.submit(ctx, v["window"].clone()),
@@ -416,7 +491,7 @@ impl App {
                         self.status(format!("Fereastră minimizată · {app}"), false);
                         self.timeline.window_action("minimize", app);
                         self.focus = true;
-                        eprintln!("desktop · minimize · KWin confirmed");
+                        eprintln!("desktop · minimize · confirmed");
                     }
                     Ok(v) if v["action"] == "close" => {
                         self.window_action = Some(("close", v["window"].clone()));
@@ -552,7 +627,7 @@ impl App {
         }
     }
     fn route(&mut self, ctx: &Context) {
-        if self.input.trim().is_empty() {
+        if !self.can_control() || self.input.trim().is_empty() {
             return;
         }
         self.plan = None;
@@ -565,7 +640,16 @@ impl App {
             "pid":pid, "window":self.target.window(), "region":region
         });
         let tasks = self.session.as_ref().map(|s| s.tasks.clone());
+        let caps = self.capabilities;
         self.job(ctx, move || {
+            // Keep can_minimize true so the local parser recognizes unsupported commands.
+            let local = if !caps.minimize || !caps.close {
+                let intent = bridge(request.clone())?;
+                caps.check(&label(&intent, "action"))?;
+                Some(intent)
+            } else {
+                None
+            };
             let resolved = if let Some(tasks) = tasks {
                 let catalog = bridge(json!({"op":"catalog", "pid":pid, "desktop":desktop, "region":region}))?;
                 let query = window_query(&request, &catalog)?;
@@ -580,7 +664,7 @@ impl App {
             } else {
                 None
             };
-            let mut intent = match resolved {
+            let mut intent = match resolved.or(local) {
                 Some(intent) => intent,
                 None => bridge(request.clone())?,
             };
@@ -608,7 +692,7 @@ impl App {
     }
     fn submit(&mut self, ctx: &Context, window: Value) {
         let text = self.input.trim().to_owned();
-        if !self.ready || !window.is_object() {
+        if !self.can_control() || !self.ready || !window.is_object() {
             self.status("Activează controlul sau alege o fereastră înainte de comandă.", true);
             return;
         }
@@ -742,7 +826,7 @@ impl App {
         let button = Button::new(RichText::new(text).strong().color(if self.ready { MINT } else { BG }))
             .fill(if self.ready { TINT } else { MINT })
             .min_size(vec2(ui.available_width(), 34.));
-        if ui.add_enabled(!self.screens.is_empty() && !self.desktop.is_empty(), button)
+        if ui.add_enabled(self.can_control(), button)
             .on_hover_text("Fără selecție fixă. La fiecare comandă folosesc fereastra din prim-plan din zona partajată, în afară de Freefall.")
             .clicked()
         {
@@ -775,6 +859,9 @@ impl App {
                         },
                     )
                 }
+                if !self.can_control() {
+                    ui.disable();
+                }
                 let mut selected = None;
                 for w in &self.windows {
                     let active = self.target.window().is_some_and(|s| matches(s, w));
@@ -799,13 +886,16 @@ impl App {
             });
         ui.separator();
         caption(ui, "APLICAȚIE");
-        let input = ui.add(
+        let input = ui.add_enabled(
+            self.can_control(),
             TextEdit::singleline(&mut self.query)
                 .desired_width(f32::INFINITY)
                 .hint_text("Ex. Firefox, Kate…"),
         );
         ui.horizontal(|ui| {
-            if (ui.button("Deschide").clicked() || (input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))))
+            if (ui.add_enabled(self.can_control(), Button::new("Deschide")).clicked()
+                || (input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))))
+                && self.can_control()
                 && !self.query.trim().is_empty()
             {
                 let query = std::mem::take(&mut self.query);
@@ -817,7 +907,10 @@ impl App {
                 });
             }
             if ui
-                .add_enabled(self.target.window().is_some(), Button::new("Închide"))
+                .add_enabled(
+                    self.capabilities.close && self.target.window().is_some(),
+                    Button::new("Închide"),
+                )
                 .clicked()
             {
                 self.window_action = self.target.window().cloned().map(|w| ("close", w))
@@ -922,7 +1015,7 @@ impl App {
                         ui,
                         s.title(),
                         &s.detail(),
-                        &s.seq.map(|n| format!("#{n}")).unwrap_or_else(|| "KDE".into()),
+                        &s.seq.map(|n| format!("#{n}")).unwrap_or_else(|| "Local".into()),
                         current.as_ref() == Some(&s.cmd_id),
                         color,
                     )
@@ -1056,9 +1149,9 @@ impl App {
                 Stroke::new(2_f32, MINT),
             );
             let (title, sub) = if s.is_some_and(|s| s.verb == "switch") {
-                ("Fereastră schimbată", "KDE a confirmat activarea.")
-            } else if s.is_some_and(|s| s.source == "kwin") {
-                ("Fereastră minimizată", "KDE a confirmat minimizarea.")
+                ("Fereastră schimbată", "Sistemul a confirmat activarea.")
+            } else if s.is_some_and(|s| s.verb == "minimize") {
+                ("Fereastră minimizată", "Sistemul a confirmat minimizarea.")
             } else if self.mode == RunMode::Auto {
                 ("Mod automat", "Selectează Debug pentru cadrele următoare.")
             } else if seq.is_some() {
@@ -1096,7 +1189,7 @@ impl App {
                 if !s.motion.is_empty(){
                     let verified=s.motion.len()>1 && s.motion.last().is_some_and(|m|m.observed) && s.ok!=Some(false);
                     ui.colored_label(MINT,if verified{"Cursor verificat"}else{"Traseu trimis"})
-                        .on_hover_text("Linia arată mișcarea trimisă. Punctele verzi sunt poziții citite din KDE. Roșu indică ținta.");
+                        .on_hover_text("Linia arată mișcarea trimisă. Punctele verzi sunt poziții citite din sistem. Roșu indică ținta.");
                 }
             });
             let desc = format!("{}  ·  {}", s.title(), s.detail());
@@ -1178,8 +1271,11 @@ impl App {
             ui.add(Label::new(RichText::new(message).color(if self.warning { RED } else { FADED })).truncate())
                 .on_hover_text(message);
         });
-        let active =
-            (self.ready || self.session.is_none()) && !self.running && !self.stopping && self.pending.is_none();
+        let active = self.can_control()
+            && (self.ready || self.session.is_none())
+            && !self.running
+            && !self.stopping
+            && self.pending.is_none();
         ui.add_enabled_ui(active, |ui| {
             ui.horizontal(|ui| {
                 let title = self
@@ -1277,7 +1373,7 @@ impl App {
                 if let Some(source)=self.screens.get(self.screen){
                     ui.colored_label(if source.all {GOLD} else {MINT},source.label());
                     if !source.all && self.screens.len()>1 && std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                        ui.label("KDE poate autoriza toate monitoarele. Freefall citește și trimite către Brain doar imaginea monitorului selectat.");
+                        ui.label("Sistemul poate autoriza toate monitoarele. Freefall citește și trimite către Brain doar imaginea monitorului selectat.");
                     }
                 }
                 if matches!(self.target, Target::Front) {
@@ -1480,4 +1576,82 @@ fn hermes_fits_history_and_resets_with_session() {
     );
     app.clear();
     assert!(!app.hermes && app.plan.is_none());
+}
+
+#[test]
+fn discovery_keeps_read_only_windows_without_authorization() {
+    let list = discover(|request| match request["op"].as_str().unwrap() {
+        "capabilities" => Ok(json!({"backend":"example","operations":["list"]})),
+        "list" => Ok(json!({"desktop":"A","windows":[{"app":"Kate"}]})),
+        other => panic!("Unexpected operation {other}"),
+    })
+    .unwrap();
+    let mut app = App::default();
+    assert!(app.apply_windows(&list).is_err());
+    assert_eq!(name(&app.windows[0]), "Kate");
+    let ctx = Context::default();
+    app.select(&ctx, Target::Window(app.windows[0].clone()));
+    app.input = "Deschide Firefox".into();
+    app.route(&ctx);
+    assert!(matches!(app.target, Target::Missing));
+    assert!(app.session.is_none() && app.pending.is_none());
+}
+
+#[test]
+fn desktop_control_requires_every_guard_but_close_and_minimize_are_independent() {
+    for missing in CONTROL_OPS {
+        let ops: Vec<_> = CONTROL_OPS.into_iter().filter(|op| *op != missing).collect();
+        assert!(!Capabilities::from_operations(&json!(ops)).control, "{missing}");
+    }
+    for (enabled, disabled) in [("close", "minimize"), ("minimize", "close")] {
+        let mut ops = CONTROL_OPS.to_vec();
+        ops.push(enabled);
+        let caps = Capabilities::from_operations(&json!(ops));
+        assert!(caps.check("activate").is_ok());
+        assert!(caps.check(enabled).is_ok());
+        assert!(caps.check(disabled).is_err());
+    }
+}
+
+#[test]
+fn empty_capabilities_do_not_probe_windows() {
+    assert!(
+        discover(|request| {
+            assert_eq!(request["op"], "capabilities");
+            Ok(json!({"operations":[]}))
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn failed_refresh_revokes_control_until_retry() {
+    fn available(request: Value) -> Result<Value, String> {
+        match request["op"].as_str().unwrap() {
+            "capabilities" => Ok(json!({"operations":CONTROL_OPS})),
+            "list" => Ok(json!({"desktop":"A","windows":[]})),
+            "monitors" => Ok(json!({"monitors":[{"name":"A","region":[0,0,800,600]}]})),
+            other => panic!("Unexpected operation {other}"),
+        }
+    }
+
+    let ctx = Context::default();
+    let mut app = App::default();
+    app.apply_windows(&discover(available).unwrap()).unwrap();
+    assert!(app.can_control());
+    app.refresh_with(&ctx, |_| Err("Serviciu indisponibil".into()));
+    assert!(!app.can_control());
+    let finish = |app: &mut App| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.pending.is_some() {
+            assert!(Instant::now() < deadline);
+            app.poll(&ctx);
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    finish(&mut app);
+    assert!(app.warning && !app.can_control());
+    app.refresh_with(&ctx, available);
+    finish(&mut app);
+    assert!(!app.warning && app.can_control());
 }

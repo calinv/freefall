@@ -1,35 +1,12 @@
 """Window selection and ordinary app lifecycle requests for the local Linux console."""
 
 from dataclasses import dataclass
-import json
 import math
 from pathlib import Path
-import subprocess
 import time
 
 from . import desktop_apps
-
-
-def printable(value):
-    # Captions and desktop file names are untrusted terminal output.
-    return "".join(c if c.isprintable() else " " for c in value)[:160]
-
-
-def kwin(action, **params):
-    helper = Path(__file__).with_name("kwin_windows.py")
-    try:
-        proc = subprocess.run(
-            ["/usr/bin/python3", "-I", str(helper)],
-            input=json.dumps(dict(action=action, **params)),
-            capture_output=True,
-            encoding="utf-8",
-            timeout=8,
-        )
-        if proc.returncode:
-            raise RuntimeError(printable(proc.stderr.strip()) or "KWin nu a răspuns.")
-        return json.loads(proc.stdout)
-    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        raise RuntimeError("Nu pot accesa ferestrele KDE prin KWin.") from exc
+from .window_system import OPERATIONS, WindowSystem, local_system, printable
 
 
 def valid_region(region):
@@ -42,8 +19,15 @@ def valid_region(region):
     )
 
 
-def monitors():
-    outputs = kwin("monitors").get("monitors")
+def require(system: WindowSystem, operation: str):
+    if operation not in OPERATIONS or operation not in system.operations():
+        raise RuntimeError(f"Operație indisponibilă în sesiunea curentă ({operation}).")
+
+
+def monitors(system: WindowSystem | None = None):
+    backend = system if system is not None else local_system()
+    require(backend, "monitors")
+    outputs = backend.request("monitors").get("monitors")
     names = set()
     if not isinstance(outputs, list) or not outputs:
         raise RuntimeError("Nu pot identifica monitoarele active.")
@@ -93,26 +77,40 @@ class Window:
 class Workspace:
     """A numbered menu keeps its original identities even if the stacking order changes."""
 
-    def __init__(self):
+    def __init__(self, system: WindowSystem | None = None):
+        self.system = system if system is not None else local_system()
         self.desktop = None
         self.menu = []
         self.active = None
 
     def windows(self, *, region=None, include_minimized=False):
-        data = kwin("list") if region is None else kwin("stack", region=region, include_minimized=include_minimized)
-        if not data["desktop"]:
+        action = "list" if region is None else "stack"
+        require(self.system, action)
+        params = {} if region is None else {"region": region, "include_minimized": include_minimized}
+        data = self.system.request(action, **params)
+        if not isinstance(data.get("desktop"), str) or not data["desktop"]:
             raise RuntimeError("Spațiul de lucru nu poate fi identificat.")
         if self.desktop is None:
             self.desktop = data["desktop"]
         if data["desktop"] != self.desktop:
             raise RuntimeError("Spațiul de lucru s-a schimbat. Folosește /workspace pentru a alege din nou.")
         result = []
+        ids = set()
         for item in data["windows"]:
             pid = item["pid"]
+            if (
+                type(pid) is not int
+                or pid <= 0
+                or not isinstance(item["id"], str)
+                or not item["id"]
+                or item["id"] in ids
+            ):
+                raise RuntimeError("Nu pot confirma identitatea ferestrei.")
+            ids.add(item["id"])
             birth = started(pid)
             if region is not None and birth is None:
                 raise RuntimeError("Nu pot confirma identitatea ferestrei.")
-            if birth is not None and pid > 0 and item["id"]:
+            if birth is not None:
                 result.append(
                     Window(item["id"], pid, birth, item["app"], item["title"], item["x11"], item.get("desktopFile", ""))
                 )
@@ -180,15 +178,17 @@ class Workspace:
         return found[0] if found else None
 
     def request(self, action, win, **params):
+        require(self.system, action)
         # The compositor checks the desktop, internal id and pid again.
         if started(win.pid) != win.start:
             raise RuntimeError("Fereastra nu mai corespunde selecției.")
-        result = kwin(action, desktop=self.desktop, id=win.id, pid=win.pid, **params)
+        result = self.system.request(action, desktop=self.desktop, id=win.id, pid=win.pid, **params)
         if result.get("ok") is not True:
             raise RuntimeError("Fereastra nu mai corespunde selecției.")
         return result
 
     def open(self, query, *, activate_existing=True):
+        require(self.system, "activate")
         candidates = desktop_apps.matches(query, desktop_apps.apps())
         if len(candidates) > 1:
             raise RuntimeError("Nume ambiguu. Folosește identificatorul din /aplicatii.")
@@ -196,7 +196,7 @@ class Workspace:
         win = self.lookup(query, installed=app)
         if win:
             if activate_existing:
-                self.request("activate", win)
+                self.focus(win)
             return win
         if not app:
             raise RuntimeError("Nu găsesc aplicația în acest spațiu sau în /aplicatii.")

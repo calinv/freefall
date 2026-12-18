@@ -11,7 +11,7 @@ import subprocess
 import time
 
 from . import desktop_apps, voice
-from .workspace import Workspace, printable
+from .workspace import Workspace, printable, require
 from src.freefall import instant
 
 # Local stdin marker consumed by the Linux client for one request only.
@@ -111,7 +111,7 @@ def browser_name(win):
 
 
 class Console:
-    def __init__(self, port=None, mode="text", limit=6, private=False, model="qwen3-vl:8b-instruct"):
+    def __init__(self, port=None, mode="text", limit=6, private=False, model="qwen3-vl:8b-instruct", *, system=None):
         self.model = model
         self.private = private
         self.terminal = None
@@ -120,7 +120,7 @@ class Console:
         self.brain = (f"ws://127.0.0.1:{port}/v1/session", {}) if port else None
         self.backend = ExitStack()
         self.sharing = ExitStack()
-        self.space = Workspace()
+        self.space = Workspace(system)
         self.selected = None
         self.client = None
 
@@ -134,6 +134,8 @@ class Console:
             raise RuntimeError("Nu găsesc fereastra. Folosește /ferestre.")
         if self.terminal and self.terminal.key == win.key:
             raise RuntimeError("Alege o altă fereastră decât consola Freefall.")
+        if not self.private:
+            require(self.space.system, "activate")
         if self.client and (self.client.poll() is not None or (self.private and win.key != self.selected.key)):
             self.stop()
         try:
@@ -196,7 +198,7 @@ class Console:
                 raise RuntimeError("Sesiunea s-a închis. Alege din nou fereastra.")
             if not self.private:
                 self.space.focus(win)
-                # The full-screen client doesn't know which app KWin focused.
+                # The full-screen client doesn't know which app has focus.
                 # Resolve browser shortcuts here, then use the normal input gate.
                 if browser := browser_name(win):
                     intent = instant.match(text, platform="linux", app=browser)
@@ -264,7 +266,7 @@ class Console:
             self.space.show()
         elif key == "/workspace":
             self.stop()
-            self.space = Workspace()
+            self.space = Workspace(self.space.system)
             self.space.show()
         elif key == "/stop":
             self.stop()

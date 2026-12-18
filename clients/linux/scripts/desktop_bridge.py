@@ -9,7 +9,8 @@ import re
 import sys
 
 from . import console, desktop_apps, voice
-from .workspace import Workspace, monitors, valid_region
+from .window_system import local_system
+from .workspace import Workspace, monitors, require, valid_region
 
 MAX_HEADER = 64 * 1024
 MAX_PCM = 60 * 16000 * 2  # One minute of mono signed 16-bit samples.
@@ -48,7 +49,7 @@ def selected(space, window):
     if not desktop or type(key[1]) is not int or type(key[2]) is not int:
         raise ValueError
     space.desktop = desktop
-    # Only use metadata returned by KWin, never the caller's app or title.
+    # Only use metadata returned by the window system, never the caller's app or title.
     for win in space.windows():
         if win.key == key:
             return win
@@ -82,6 +83,7 @@ def desktop_intent(space, request, pid):
     text = request["text"].strip().rstrip(".!?")
     # Older running clients interpret any unknown window reply as selection.
     if request.get("can_minimize") is True and (query := console.minimize_query(text)) is not None:
+        require(space.system, "minimize")
         if not query and not request.get("window"):
             raise RuntimeError("Alege întâi o fereastră.")
         win = space.lookup(query) if query else selected(space, request["window"])
@@ -113,6 +115,8 @@ def desktop_intent(space, request, pid):
     if query.isdecimal() or re.search(r"\b(?:[sș]i|apoi|and|then)\b", query, re.I):
         return task
     action = "open" if match["open"] else "close" if match["close"] else "select"
+    if action == "close":
+        require(space.system, "close")
     if action == "close" and query.casefold() in {
         "fereastra",
         "fereastră",
@@ -149,18 +153,21 @@ def desktop_intent(space, request, pid):
     return {"action": action, "window": dict(asdict(win), desktop=space.desktop)}
 
 
-def dispatch(request, stream):
+def dispatch(request, stream, *, system=None):
     op = request["op"]
     if op == "voice":
         return {"text": transcribe(stream)}
+    if op == "capabilities":
+        backend = system if system is not None else local_system()
+        return {"backend": backend.name, "operations": sorted(backend.operations())}
     if op == "monitors":
-        return {"monitors": monitors()}
+        return {"monitors": monitors(system)}
     if op == "setup":
         if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland":
             voice.install_portal_entry(os.environ)
         return {"ok": True}
 
-    space = Workspace()
+    space = Workspace(system)
     if op in ("list", "frontend", "intent", "top", "catalog", "window_region"):
         pid = request["pid"]
         if type(pid) is not int or pid <= 0:

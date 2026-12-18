@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from clients.linux.scripts import kwin_windows, workspace
+from clients.linux.scripts.window_system import KWin, OPERATIONS
 
 TARGET = {"action": "close", "id": "second", "desktop": "here", "pid": 42}
 
@@ -38,7 +39,7 @@ const windows = [
     {...common, internalId:"panel", normalWindow:false}
 ];
 const workspace = {
-    currentDesktop: {id:"here"}, currentActivity: "work", windowList() {return windows;}
+    activeWindow: null, currentDesktop: {id:"here"}, currentActivity: "work", windowList() {return windows;}
 };
 function callDBus(service, path, iface, method, arg) {
     if (method === "Request") return arg(require("fs").readFileSync(0, "utf8"));
@@ -152,7 +153,8 @@ def test_minimize_rechecks_process_and_propagates_failure(monkeypatch):
         requests.append(dict(action=action, **params))
         return {"ok": False}
 
-    monkeypatch.setattr(workspace, "kwin", reject)
+    monkeypatch.setattr(KWin, "operations", lambda self: OPERATIONS)
+    monkeypatch.setattr(KWin, "request", staticmethod(reject))
     ws = workspace.Workspace()
     ws.desktop = "here"
     win = workspace.Window("second", 42, 100, "editor", "Title", False)
@@ -190,7 +192,6 @@ def test_invalid_points(points):
     "setup",
     [
         "workspace.stackingOrder.reverse();",
-        "delete workspace.stackingOrder;",
         "other.activities = ['play'];",
         "other.desktops = [{id:'there'}];",
         "other.frameGeometry.x = 4.5;",
@@ -215,6 +216,12 @@ def test_check_points_accepts_visible_points_without_writes(setup):
         "other.normalWindow = false; other.utility = true;",
         "delete other.frameGeometry;",
         "workspace.stackingOrder = [other];",
+        "delete workspace.stackingOrder;",
+        "workspace.stackingOrder = [];",
+        "workspace.stackingOrder = [target, null];",
+        "workspace.stackingOrder = [target, {}];",
+        "workspace.stackingOrder = [target, target];",
+        "Object.defineProperty(workspace, 'stackingOrder', {get() { throw Error(); }});",
         "other.minimized = true; target.minimized = true;",
         "other.minimized = true; workspace.activeWindow = other;",
         "other.minimized = true; delete target.frameGeometry;",
@@ -253,7 +260,8 @@ def test_workspace_check_points_rechecks_start_and_returns_cursor(monkeypatch, s
         requests.append(dict(action=action, **params))
         return execute(requests[-1], STACK + "other.minimized = true;" + setup)["response"]
 
-    monkeypatch.setattr(workspace, "kwin", check)
+    monkeypatch.setattr(KWin, "operations", lambda self: OPERATIONS)
+    monkeypatch.setattr(KWin, "request", staticmethod(check))
     ws = workspace.Workspace()
     ws.desktop = "here"
     win = workspace.Window("second", 42, 100, "editor", "Title", False)
@@ -390,3 +398,73 @@ def test_stack_catalog_keeps_top_order_with_minimized_last():
     assert result["restored"] == ["first", "second"]
     with pytest.raises(ValueError):
         kwin_windows.validate(dict(STACK_QUERY, include_minimized=1))
+
+
+CAPABILITIES = {"action": "capabilities"}
+SCREEN = 'workspace.screens = [{name:"DP-1", geometry:target.frameGeometry}];'
+
+
+def test_capabilities_read_only():
+    result = execute(CAPABILITIES, STACK + SCREEN + "windows.forEach(Object.freeze); Object.freeze(workspace);")
+    assert result == {
+        "response": {
+            "operations": [
+                "list",
+                "stack",
+                "monitors",
+                "window_region",
+                "geometry",
+                "check_points",
+                "activate",
+                "minimize",
+                "close",
+            ]
+        },
+        "active": "second",
+        "restored": ["first", "second"],
+        "closed": [],
+    }
+    with pytest.raises(ValueError):
+        kwin_windows.validate(dict(CAPABILITIES, id="second"))
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        ("delete workspace.currentDesktop;", ["monitors"]),
+        ("delete workspace.windowList;", ["stack", "monitors"]),
+        ("delete workspace.activeWindow;", ["list", "stack", "monitors", "window_region", "minimize", "close"]),
+        (
+            "workspace.activeWindow = null; delete workspace.stackingOrder; workspace.screens = [];",
+            ["list", "window_region", "geometry", "activate", "minimize", "close"],
+        ),
+        (
+            "Object.defineProperty(workspace, 'stackingOrder', {get() { throw Error(); }});",
+            ["list", "monitors", "window_region", "geometry", "activate", "minimize", "close"],
+        ),
+    ],
+)
+def test_degraded_capabilities(change, expected):
+    assert execute(CAPABILITIES, STACK + SCREEN + change)["response"] == {"operations": expected}
+
+
+@pytest.mark.parametrize("points", [[], [[0, 1, 2]], [[True, 1]], [["0", 2]], [None]])
+def test_compositor_rejects_malformed_points(monkeypatch, points):
+    monkeypatch.setattr(kwin_windows, "validate", lambda request: None)
+    assert "error" in execute(dict(CHECK, points=points), STACK + "other.minimized = true;")["response"]
+
+
+@pytest.mark.parametrize(
+    "request_data, setup",
+    [
+        (dict(TARGET, action="activate"), "delete workspace.activeWindow;"),
+        (TARGET, "delete workspace.windowList;"),
+        (MINIMIZE, "delete workspace.currentDesktop;"),
+        ({"action": "list"}, "workspace.windowList = () => { throw Error(); };"),
+    ],
+)
+def test_unsupported_operation_fails_without_writes(request_data, setup):
+    result = execute(request_data, setup)
+    assert "error" in result["response"]
+    assert result["closed"] == result["restored"] == []
+    assert result["active"] is None

@@ -10,6 +10,12 @@ from unittest.mock import Mock, patch
 import pytest
 
 from clients.linux.scripts import desktop_bridge as bridge, workspace
+from clients.linux.scripts.window_system import KWin, OPERATIONS
+
+
+@pytest.fixture(autouse=True)
+def operations(monkeypatch):
+    monkeypatch.setattr(KWin, "operations", lambda self: OPERATIONS)
 
 
 @pytest.fixture
@@ -23,7 +29,7 @@ def desktop(monkeypatch):
             dict(id="c", pid=44, app="org.kde.xwaylandvideobridge", title="", x11=True),
         ],
     }
-    monkeypatch.setattr(workspace, "kwin", lambda action: data)
+    monkeypatch.setattr(KWin, "request", staticmethod(lambda action: data))
     monkeypatch.setattr(workspace, "started", lambda pid: pid + 100)
     monkeypatch.setattr(bridge.Workspace, "focus", Mock())
     return data
@@ -262,7 +268,7 @@ def test_geometry_after_focus_and_during_pointer_check(desktop, monkeypatch):
         calls.append((action, params))
         return {"ok": True, "region": region, "cursor": [2, 20]}
 
-    monkeypatch.setattr(workspace, "kwin", kwin)
+    monkeypatch.setattr(KWin, "request", staticmethod(kwin))
     req = dict(op="focus", window=win, geometry=True)
     identity = dict(id="a", pid=42, desktop="desk")
     assert bridge.dispatch(req, None) == {"browser": True, "text": "", "region": region}
@@ -277,7 +283,7 @@ def test_geometry_after_focus_and_during_pointer_check(desktop, monkeypatch):
 def test_requested_geometry_must_be_valid(desktop, monkeypatch, region):
     win = bridge.dispatch(dict(op="list", pid=43), None)["windows"][0]
     reply = {"ok": True} if region is None else {"ok": True, "region": region}
-    monkeypatch.setattr(workspace, "kwin", lambda action, **kw: desktop if action == "list" else reply)
+    monkeypatch.setattr(KWin, "request", staticmethod(lambda action, **kw: desktop if action == "list" else reply))
     with pytest.raises(RuntimeError):
         bridge.dispatch(dict(op="check", window=win, geometry=True), None)
 
@@ -285,7 +291,7 @@ def test_requested_geometry_must_be_valid(desktop, monkeypatch, region):
 def test_monitor_query_is_independent_of_window_selection(monkeypatch):
     output = {"name": "DP-1", "region": [0, 0, 1920, 1080]}
     kwin = Mock(return_value={"monitors": [output]})
-    monkeypatch.setattr(workspace, "kwin", kwin)
+    monkeypatch.setattr(KWin, "request", staticmethod(kwin))
     monkeypatch.setattr(bridge, "Workspace", Mock(side_effect=AssertionError))
     assert bridge.dispatch({"op": "monitors"}, None) == {"monitors": [output]}
     kwin.assert_called_once_with("monitors")
@@ -301,7 +307,7 @@ def test_top_and_next_skip_frontend_and_overlay(desktop, monkeypatch):
     first, gui, overlay = desktop["windows"]
     desktop["windows"] = [gui, first, overlay]
     kwin = Mock(return_value=desktop)
-    monkeypatch.setattr(workspace, "kwin", kwin)
+    monkeypatch.setattr(KWin, "request", staticmethod(kwin))
     assert bridge.dispatch(request, None) == {"window": dict(first, start=142, desktop_file="", desktop="desk")}
     kwin.assert_called_once_with("stack", region=region, include_minimized=False)
     with pytest.raises(RuntimeError):
@@ -324,7 +330,7 @@ def test_window_region_checks_live_identity_and_eligibility(desktop, monkeypatch
     request = dict(op="window_region", pid=43, window=win)
     region = [0, -100, 50, 100]
     kwin = Mock(side_effect=lambda action, **params: desktop if action == "list" else dict(ok=True, region=region))
-    monkeypatch.setattr(workspace, "kwin", kwin)
+    monkeypatch.setattr(KWin, "request", staticmethod(kwin))
     assert bridge.dispatch(request, None) == {"region": region}
     kwin.assert_called_with("window_region", id="a", pid=42, desktop="desk")
     for change in (dict(id="b", pid=43, start=143), dict(id="c", pid=44, start=144)):
@@ -415,7 +421,7 @@ def test_catalog_is_scoped_read_only_and_preserves_order(desktop, monkeypatch, d
     expected = bridge.dispatch(dict(op="list", pid=43), None)["windows"]
     monkeypatch.setattr(bridge.desktop_apps, "default_browser", Mock(return_value=default))
     kwin = Mock(return_value=desktop)
-    monkeypatch.setattr(workspace, "kwin", kwin)
+    monkeypatch.setattr(KWin, "request", staticmethod(kwin))
     request = dict(op="catalog", pid=43, region=[-800, 0, 800, 600], desktop="desk")
     assert bridge.dispatch(request, None) == {"windows": expected, "default_browser": default}
     kwin.assert_called_once_with("stack", region=request["region"], include_minimized=True)
