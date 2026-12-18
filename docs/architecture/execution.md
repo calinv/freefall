@@ -26,6 +26,14 @@ Pentru fiecare pas alegem separat cum observăm ținta, cum acționăm și cum v
 
 Consola și clientul desktop păstrează formularea cererilor vizuale din browser. O scurtătură în sintaxa protocolului, precum `press ctrl+t`, poate trece direct la verificarea de siguranță. Pentru restul, Brain cere modelului selectat să clasifice textul separat de captură. Acceptă doar o structură JSON validă. Verifică dacă adresa și termenii de căutare provin din cerere. O clasificare greșită, dar validă, rămâne posibilă. Pe profilul Codex, clasificarea și confirmarea focusului consumă apeluri suplimentare.
 
+## Clic cerut explicit
+
+Pentru „Dă clic pe Minus”, obiectivul este livrarea unui singur clic. Modelul identifică un pas de clic în cererea originală și extrage ținta și numărul. Valoarea implicită este unu. Pentru două sau trei clicuri, Brain cere și fragmentul din instrucțiunea originală care exprimă numărul. Clasificarea rămâne o interpretare a modelului. Protocolul acceptă un gest de cel mult trei clicuri. Un gest consumă o acțiune.
+
+Brain verifică numărul de clicuri și butonul mouse-ului înainte de trimitere. După confirmarea clientului și o captură proaspătă, marchează pasul cu sursa `acknowledgement`. Nu mai cere modelului o acțiune pentru acel pas. Acest rezultat confirmă trimiterea gestului. Identificarea vizuală a butonului poate fi greșită. Verificarea AT-SPI cerută explicit rămâne activă la final.
+
+O cerere precum „Verifică dacă valoarea a ajuns la 1” are un obiectiv separat. Pentru pașii Hermes în care trebuie interpretat efectul unui clic, Brain prezintă modelului imaginea de dinainte și pe cea de după. O propunere identică blocată în același pas trece la verificare fără input. Dacă dovezile lipsesc, pasul poate rămâne neconfirmat. Terminalul afișează numărul pasului, cadrele folosite și verbul propus, fără textul introdus.
+
 ## Schimbare condiționată de starea vizibilă
 
 Două butoane diferite pot controla aceeași stare. Pentru o cerere clasificată drept schimbare condiționată, Brain permite cel mult un clic stânga simplu sau o comandă de tastatură, indiferent de coordonate. Repetarea unei cereri deja executate păstrează această restricție pe durata prezenței sale în istoricul sesiunii.

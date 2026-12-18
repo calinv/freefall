@@ -278,6 +278,13 @@ Other visual requests start with a plan of up to eight milestones. If planning
 fails, Freefall stops the request before posting input. It never grants
 Hermes access to the general Freefall MCP server.
 
+A recognized request to click a named button defaults to one left click.
+Two or three clicks require an explicit count and use one gesture. After
+the client acknowledges the gesture and sends a fresh frame, Brain moves
+on even when the image stays unchanged. For example, clicking Minus once
+does not imply a goal of reaching zero. A separately enabled AT-SPI check
+still runs at the end.
+
 When a milestone names a field assigned in the original request, Brain
 requires a separate focus click for that field. A click in an earlier
 milestone does not count. The literal comes from the user's request.

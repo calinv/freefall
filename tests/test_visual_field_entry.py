@@ -7,7 +7,7 @@ import pytest
 
 from brain_host import as_brain_host
 from freefall.providers.fake import FakeProvider
-from freefall.server.interactive import FieldEntry
+from freefall.server.interactive import parse_step_inputs
 from freefall.tasks.execution import StepResult
 from test_interactive_agent import VISUAL, browser_step
 from test_server import ack, client, send, until
@@ -178,7 +178,7 @@ def test_quoted_text_cannot_bypass_focus(planner, task):
 )
 def test_field_metadata_cannot_invent_a_literal_or_assign_to_another_step(reply):
     with pytest.raises(ValueError):
-        FieldEntry.from_reply(reply, TASK, 1)
+        parse_step_inputs(reply, TASK, 1)
 
 
 @pytest.mark.parametrize("answer", ["unknown", "focused\nclick 1 2", "button", ""])

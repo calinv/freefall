@@ -307,11 +307,19 @@ def test_hermes_plus_and_named_field(monkeypatch, local_model, language, prompt)
     _check_named_field(monkeypatch, local_model, language, prompt, hermes=True)
 
 
+def test_hermes_double_plus_named_field_then_minus(monkeypatch, local_model):
+    prompt = (
+        "da clic de doua ori pe butonul Plus, pe urma scrie Luca in campul Nume "
+        "si pe urma da clic o data pe butonul Minus"
+    )
+    _check_named_field(monkeypatch, local_model, "ro", prompt, hermes=True, double_then_minus=True)
+
+
 def test_direct_named_field_german(monkeypatch, local_model):
     _check_named_field(monkeypatch, local_model, "de", "Trage Luca in das Feld Nume ein.", hermes=False)
 
 
-def _check_named_field(monkeypatch, local_model, language, prompt, *, hermes):
+def _check_named_field(monkeypatch, local_model, language, prompt, *, hermes, double_then_minus=False):
     as_brain_host(monkeypatch, "linux")
     monkeypatch.setenv("FREEFALL_HERMES", "1" if hermes else "0")
     monkeypatch.setenv("FREEFALL_QWEN_TOOLS", "1")
@@ -321,21 +329,28 @@ def _check_named_field(monkeypatch, local_model, language, prompt, *, hermes):
     plus = (300, 150, 450, 210)
     minus = (510, 150, 660, 210)
     field = (300, 290, 660, 350)
-    clicks = (plus, field) if hermes else (field,)
+    targets = (plus, field, None) if hermes else (field, None)
+    if double_then_minus:
+        targets += (minus,)
+    typing_stage = targets.index(None)
     font = ImageFont.truetype("DejaVuSans.ttf", 24)
 
     def form(stage):
         image = Image.new("RGB", (960, 480), "white")
         draw = ImageDraw.Draw(image)
-        draw.text((480, 95), f"Valoare {int(hermes and stage > 0)}", font=font, fill="black", anchor="mm")
+        value = int(hermes and stage > 0)
+        if double_then_minus and 0 < stage < len(targets):
+            value = 2
+        draw.text((480, 95), f"Valoare {value}", font=font, fill="black", anchor="mm")
         for box, label in [(plus, "Plus"), (minus, "Minus")]:
             draw.rectangle(box, fill="#235cce")
             draw.text((box[0] + 75, 180), label, font=font, fill="white", anchor="mm")
         draw.text((300, 265), "Nume", font=font, fill="black", anchor="lm")
-        draw.rectangle(field, outline="#235cce" if stage >= len(clicks) else "#777777", width=3)
-        if stage == len(clicks):
+        focused = typing_stage <= stage <= typing_stage + 1
+        draw.rectangle(field, outline="#235cce" if focused else "#777777", width=3)
+        if stage == typing_stage:
             draw.line((315, 306, 315, 334), fill="black", width=2)
-        if stage == len(clicks) + 1:
+        if stage > typing_stage:
             draw.text((315, 320), "Luca", font=font, fill="black", anchor="lm")
         buf = io.BytesIO()
         image.save(buf, "JPEG")
@@ -377,26 +392,39 @@ def _check_named_field(monkeypatch, local_model, language, prompt, *, hermes):
                         kind, data = obj["type"], obj["data"]
                         assert kind not in ("error", "confirm.request"), data
                         if kind == "visual.plan" and data["steps"]:
+                            if not progress:
+                                execution = session.planning.execution
                             progress.append((data["completed"], len(data["steps"])))
                         if kind == "computer.commands":
                             (command,) = data["cmds"]
                             line = command["line"]
                             assert bool(progress) == hermes, line
                             if not line.startswith("done "):
-                                if stage < len(clicks):
-                                    verb, x, y, button = line.split()
-                                    assert verb == "click" and button == "left", line
-                                    left, top, right, bottom = clicks[stage]
-                                    assert left <= int(x) <= right and top <= int(y) <= bottom, line
+                                assert stage < len(targets), line
+                                target = targets[stage]
+                                if target is None:
+                                    assert line == 'type "Luca"', line
                                 else:
-                                    assert stage == len(clicks) and line == 'type "Luca"', line
+                                    verb, x, y, *args = line.split()
+                                    if double_then_minus and target == plus:
+                                        assert (verb, args) in (("double", []), ("click", ["left", "x2"])), line
+                                    else:
+                                        assert (verb, args) == ("click", ["left"]), line
+                                    left, top, right, bottom = target
+                                    assert left <= int(x) <= right and top <= int(y) <= bottom, line
                                 stage += 1
                             await ack(ws, command)
                             await show()
                         if kind == "task.updated" and data["state"] in ("stopped", "done"):
-                            assert data["state"] == "done" and stage == len(clicks) + 1, data
+                            assert data["state"] == "done" and stage == len(targets), data
                             if hermes:
                                 assert progress[0][0] == 0 and progress[-1][0] == progress[-1][1], progress
+                                if double_then_minus:
+                                    assert [result.source for result in execution.results] == [
+                                        "acknowledgement",
+                                        "model",
+                                        "acknowledgement",
+                                    ]
                             return
             finally:
                 task.cancel()
@@ -479,3 +507,23 @@ def test_hermes_reuses_process_until_session_close(local_model):
         assert workers() == before
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("text", "count"),
+    [
+        ("Dă clic pe butonul Minus.", 1),
+        ("da clic de doua ori pe butonul Plus", 2),
+        ("Click Minus until the displayed value is zero.", None),
+        ("Click Minus and verify that the displayed value is 1.", None),
+    ],
+)
+def test_visual_intent_fixed_click(local_model, text, count):
+    from freefall.server.interactive import FixedClick, identify_step_inputs
+
+    model = OpenAICompatibleProvider(local_model, None, "http://127.0.0.1:11434/v1", vendor="ollama", think_off=True)
+    inputs = asyncio.run(identify_step_inputs(model, text, (text,)))
+    if count is None:
+        assert not inputs
+    else:
+        assert isinstance(inputs[0], FixedClick) and inputs[0].clicks == count

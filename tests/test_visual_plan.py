@@ -74,7 +74,9 @@ def test_progress_is_per_milestone_and_final_requires_ack(visual):
             assert len(visual.calls) == 6
             for index, call in enumerate(visual.calls):
                 system, context = call["messages"]
-                assert context.content.startswith("Task: " + STEPS[int(index >= 3)])
+                first_line = context.content.splitlines()[0]
+                assert first_line.startswith("Task: ") and first_line.endswith(STEPS[int(index >= 3)])
+                assert call["images"] == (1 if index in (0, 3) else 2)
                 assert TASK in context.content
                 assert system.single_command
             assert "Read-only visual verification" in system.content
@@ -426,5 +428,85 @@ def test_hermes_typing_needs_fresh_focus_in_same_step_without_field_metadata(vis
             await ack(ws, done)
             await until(ws, "task.updated", state="done")
             assert len(reader.calls) == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_duplicate_in_a_step_switches_to_comparison_without_more_input(visual, monkeypatch, verified):
+    monkeypatch.setenv("FREEFALL_DESKTOP_TRACE", "1")
+    logs = []
+    monkeypatch.setattr("freefall.server.session.log", logs.append)
+    visual.scripts = [
+        "click 24 24",
+        'done "1: Tab 5 selected"',
+        "click 55 24",
+        "click 55 24",  # repeat the successful action
+        "click 57 24",  # slightly different coordinates must also be blocked during review
+        'done "2: Selection changed from 5 to 6"' if verified else "click 59 24",
+    ]
+
+    async def plan(self, task, limit, model):
+        assert task == TASK and limit == 6
+        return VisualPlan(tuple(STEPS))
+
+    monkeypatch.setattr("freefall.server.visual_plan.HermesPlanner.plan", plan)
+    snapshots = []
+    stream = visual.stream
+
+    async def record(messages, *, images, **kwargs):
+        snapshots.append([frame.seq for frame in images])
+        async for part in stream(messages, images=images, **kwargs):
+            yield part
+
+    monkeypatch.setattr(visual, "stream", record)
+
+    async def run():
+        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
+            session.cfg.provider = "ollama:fixture"
+            await send(ws, "input.text.append", text=TASK, visual_action_limit=6)
+            await browser_step(ws, "click 24 24", 0)
+            await browser_step(ws, "click 55 24", 1)
+            if verified:
+                (done,) = (await until(ws, "computer.commands"))["cmds"]
+                assert done["line"] == visual.scripts[-1]
+                await ack(ws, done)
+                await until(ws, "visual.plan", completed=2)
+                await until(ws, "task.updated", state="done")
+            else:
+                error = await until(ws, "error", code="unverified")
+                assert "pasul 2" in error["message"]
+                await until(ws, "task.updated", state="stopped")
+            assert [v for _, v, _ in session.acted] == ["click", "click"]
+            assert snapshots == [[17], [17, 18], [18], [18, 19], [18, 19], [18, 19]]
+            for call in visual.calls[-2:]:
+                system, context = call["messages"]
+                assert "Read-only visual verification" in system.content
+                assert "click X Y" not in system.content
+                assert "1 is BEFORE" in system.content and "2 is AFTER" in system.content
+                assert "Check the result" in context.content
+            assert any("step 2/2" in line and "click · duplicate" in line for line in logs)
+            assert any("review · before=18 current=19" in line and "click · unsupported" in line for line in logs)
+            assert all(TASK not in line for line in logs)
+
+    asyncio.run(run())
+
+
+def test_milestone_cannot_compare_across_monitors(visual):
+    from test_server import HEADER
+    from test_settle_race import jpeg
+
+    visual.scripts = ["click 24 24", 'done "1: Tab 5 selected"']
+
+    async def run():
+        async with client(**VISUAL, confirmations=False) as (ws, session):
+            session.cfg.provider = "ollama:fixture"
+            await send(ws, "input.text.append", text=TASK, visual_action_limit=2)
+            (click,) = (await until(ws, "computer.commands"))["cmds"]
+            await ack(ws, click)
+            await ws.send(HEADER.pack(1, 1.5, 18) + jpeg("red"))
+            await send(ws, "media.frame.meta", seq=18, display=9, captured=1.5)
+            await until(ws, "error", code="unverified")
+            assert len(visual.calls) == 1
 
     asyncio.run(run())

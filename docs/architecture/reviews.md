@@ -67,3 +67,11 @@ La proba cu Plus și Nume, jurnalul a confirmat un clic, o captură nouă și do
 - Am verificat că două planuri succesive folosesc același proces Hermes. Un proces separat de test Brain a pornit un singur server înainte de prima comandă. La închiderea sesiunii, procesul și directorul temporar au dispărut. Testele acoperă și întreruperea unei cereri, recuperarea la cererea următoare și izolarea sesiunilor.
 - Într-un experiment separat, Hermes a primit o imagine sintetică și textul într-un singur apel la Qwen 8B. Pe două variante ale formularului a citit ambele contoare și a propus puncte în interiorul butonului Plus mutat între probe. Aplicația păstrează deocamdată planificarea textuală și analiza vizuală separată în Brain.
 - Au trecut 761 de teste Python, 29 de teste Rust pentru clientul desktop și 19 probe cu modelul local Qwen 8B. Verificarea manuală pe [desktopul KDE](../test-desktop-kde.md) rămâne separată.
+
+## Numărul de clicuri și verificarea rezultatului
+
+În sesiunea Firefox, clientul a confirmat un singur clic pe Minus. Brain a primit cadre noi și a raportat trei propuneri blocate. Jurnalul vechi nu păstra răspunsurile exacte. Pe un formular sintetic am simulat primele șapte ture, apoi Qwen 8B a propus același clic de trei ori. Instrucțiunea de clic rămăsese activă după confirmare. Nu avem dovezi că modelul urmărea valoarea zero.
+
+Am revizuit împreună numărarea clicurilor și [criteriul de încheiere a pasului](execution.md). Pentru un clic explicit recunoscut, Brain verifică numărul înainte de trimitere și încheie pasul după confirmare și o captură nouă, inclusiv când pixelii sunt identici. Pentru un rezultat cerut separat, verificarea rămâne necesară. Confirmarea clientului dovedește trimiterea gestului. Alegerea țintei depinde în continuare de model.
+
+Au trecut 798 de teste Python și 24 de probe locale cu Qwen 8B. În proba completă cu Hermes, agentul a executat în cinci ture vizuale două clicuri pe Plus, focalizarea câmpului Nume, scrierea textului Luca și un clic pe Minus. Formularul simulat a rămas la 1. Proba pe Firefox în KDE rămâne separată.

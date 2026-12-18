@@ -27,8 +27,10 @@ from .interactive import (
     ConditionalAction,
     ElementRequest,
     FieldEntry,
+    FixedClick,
     InputPolicy,
     PointerOnly,
+    identify_step_inputs,
     input_policy,
 )
 from .observation import focused_editor
@@ -448,8 +450,9 @@ class SessionBrain(Brain):
         self._prior_inputs = []
         self._verification_failure = None
         self._conditional_input = None
+        self._milestone_before = None
         self._typing_pending = False
-        self._field_steps: dict[int, FieldEntry] = {}
+        self._step_inputs: dict[int, FieldEntry | FixedClick] = {}
         if isinstance(self.executor, WireSink):
             self.executor.counts_as_action = self.counts_as_action
             self.executor.stopping = self._stopping
@@ -575,6 +578,15 @@ class SessionBrain(Brain):
             fields["chars"] = len(cmd.args["text"])
         if reason:
             fields["reason"] = reason
+        run = self.execution
+        if run and run.milestones:
+            before = self._milestone_before
+            phase = "review" if self.review_only or not run.remaining else "plan"
+            self.visual_log(
+                f"visual decision · turn {timing.turn} · step {run.completed + 1}/{len(run.steps)} · {phase} · "
+                f"before={before.seq if before else '-'} current={frame.seq} · "
+                f"step actions={run.step_actions} · {cmd.verb} · {reason or 'proposed'}"
+            )
         elapsed = 0
         if timing.line_done_t is not None and timing.request_t is not None:
             elapsed = max(0, round((timing.line_done_t - timing.request_t) * 1000))
@@ -602,7 +614,9 @@ class SessionBrain(Brain):
             # Never run the tail of a plan against the pre-action table. Even
             # "done" in that tail assumes the discarded actions took place.
             outside_policy = self.policy and not self.policy.permits(cmd, self._policy_count)
-            needs_focus = self.policy is None and cmd.verb == "type" and not self._has_focus_action()
+            needs_focus = (
+                not self.review_only and self.policy is None and cmd.verb == "type" and not self._has_focus_action()
+            )
             premature_done = self._typing_pending and cmd.verb == "done"
             if (
                 self._discard_tail
@@ -621,7 +635,10 @@ class SessionBrain(Brain):
                     reason = "limit"
                 await self._trace(cmd, timing, frame, reason=reason)
                 if not self._discard_tail:
-                    if needs_focus or premature_done:
+                    if self.review_only:
+                        self._visual_skip = "input blocked during verification"
+                        self.feedback.append("Verification only. Describe the result using done or ask with say.")
+                    elif needs_focus or premature_done:
                         self._typing_pending = True
                         self._visual_skip = "typing blocked before focus"
                         self.feedback.append(
@@ -653,6 +670,16 @@ class SessionBrain(Brain):
                 self._discard_tail = True
                 await self._trace(cmd, timing, frame, reason="duplicate")
                 self._visual_skip = "duplicate action blocked"
+                if (
+                    self.execution.milestones
+                    and self.execution.step_actions
+                    and (cmd.verb, cmd.args) == self.last_visual
+                ):
+                    self.evidence_only = True
+                    self.feedback.append(
+                        "This input already ran in this step. Only verify the outcome or ask for help."
+                    )
+                    return
                 self.feedback.append(
                     "That action already ran. Check the result. If finished reply done, if blocked ask with say. "
                     "Use a different action only for a remaining user request."
@@ -672,6 +699,7 @@ class SessionBrain(Brain):
                     timing.extra["skipped"] = True
                     if accepted:
                         self.evidence_only = False
+                        self._milestone_before = None
                         run.complete_step("model")
                         await self._publish_plan()
                     else:
@@ -824,6 +852,10 @@ class SessionBrain(Brain):
             await s.publish_tasks()
         elif self.counts_as_action(cmd):
             self._recoveries = 0
+            if self.execution and self.execution.milestones:
+                # Keep at most one frame, scoped to the current step. A click
+                # to focus a field has its own independent focus check.
+                self._milestone_before = frame if self.policy is None and cmd.verb in {"click", "double"} else None
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
                 if cmd.verb in COORD_VERBS:
@@ -990,9 +1022,9 @@ class SessionBrain(Brain):
         self._visual_skip = None
         run = self.execution
         if run and run.milestones:
-            self.policy = self._field_steps.get(run.completed)
+            self.policy = self._step_inputs.get(run.completed)
             if self.policy and run.remaining + run.step_actions < self.policy.minimum_actions:
-                self.killswitch.trigger("interactive action limit reached before field entry")
+                self.killswitch.trigger("interactive action limit reached before input")
                 return 0, True
         prepared = self.policy.prepared(self._policy_count) if self.policy else None
         self.trace_source = "keyboard" if prepared else "model"
@@ -1005,13 +1037,28 @@ class SessionBrain(Brain):
                 "Use done or say for the final response. Neither consumes an action."
             )
         previous = run.completed if run else 0
+        before = self._milestone_before
         if run and run.milestones:
-            self.feedback.append(milestone_hint(run, self.review_only or exhausted))
+            current = self.ring.newest()
+            if before is not None and (
+                self.executor.s.frame_hold(before) is not None
+                or current is None
+                or current.seq <= before.seq
+                or (current.width, current.height) != (before.width, before.height)
+                or current.meta.get("display") != before.meta.get("display")
+            ):
+                self._verification_failure = "Partajarea s-a schimbat înainte de verificarea rezultatului."
+                self.killswitch.trigger(self._verification_failure)
+                return 0, True
+            if not isinstance(self.policy, FixedClick):
+                self.feedback.append(milestone_hint(run, self.review_only or exhausted))
         result = await super()._turn(
             turn,
             prepared=prepared,
             review=self.review_only or exhausted,
             milestone=run.current if run and run.milestones else None,
+            fixed_input=isinstance(self.policy, FixedClick),
+            before=before,
         )
         await self.report_updates()
         # A refusal, uncertain input or request for evidence is not a reason
@@ -1047,9 +1094,7 @@ class SessionBrain(Brain):
             else:
                 # Skips happen before the normal repeat guard. Don't spend
                 # the whole task budget replaying the same blocked proposal.
-                reason = (
-                    "duplicate action blocked" if self.review_only and not self.evidence_only else self._visual_skip
-                )
+                reason = self._visual_skip
                 reason = reason or ("inspection" if self._inspected else "no usable command")
                 if turn == 1 and reason == "rejected command" and result[0] == 0:
                     # The first reply failed parsing before dispatch. Allow one
@@ -1070,7 +1115,14 @@ class SessionBrain(Brain):
                     )
                     self.killswitch.trigger(self._verification_failure)
                 elif self.visual_idle_turns >= REFUSED_TURNS_LIMIT:
-                    self.killswitch.trigger(f"no progress for {self.visual_idle_turns} visual turns ({reason})")
+                    if self.evidence_only and run and run.milestones and run.step_actions:
+                        self._verification_failure = (
+                            f"Am trimis acțiunea de la pasul {run.completed + 1}, dar nu am putut confirma rezultatul. "
+                            "Nu am repetat acțiunea."
+                        )
+                        self.killswitch.trigger(self._verification_failure)
+                    else:
+                        self.killswitch.trigger(f"no progress for {self.visual_idle_turns} visual turns ({reason})")
         if not self._turn_mutated or not self._last_mutating_cmd or self._stopping():
             return result
         if run is None:
@@ -1096,6 +1148,18 @@ class SessionBrain(Brain):
                     f"visual turn {turn} · {self.visual_count}/{self.cfg.visual_limit} "
                     f"{self._last_mutating_cmd.verb} · frame #{frame.seq}"
                 )
+                if isinstance(self.policy, FixedClick):
+                    # An acknowledged gesture and a subsequent frame satisfy an
+                    # input request even if nothing visible changed. The optional
+                    # client assertion still runs in _verify_result.
+                    self._last_mutating_cmd = None
+                    if run.last:
+                        self._acknowledged_input = "Requested click gesture acknowledged."
+                    else:
+                        run.complete_step("acknowledgement")
+                        self.feedback.append("The requested click gesture was delivered. Proceed to the next goal.")
+                        await self._publish_plan()
+                    return result
                 if isinstance(self.policy, PointerOnly) and self.policy.finish_on_move:
                     # The client acknowledged the sole permitted action. A
                     # fresh frame can omit the cursor entirely. Replanning
@@ -1155,15 +1219,16 @@ class SessionBrain(Brain):
                     self.feedback.append("No actions left. Only reply done if complete, otherwise say what is missing.")
         return result
 
-    async def _identify_fields(self, run: Execution) -> None:
-        # Local text classification is read-only. Never start another model
-        # or make an extra hosted request to interpret a field assignment.
+    async def _identify_inputs(self, run: Execution) -> None:
+        # Use the selected provider only. Read-only metadata cannot execute commands.
         make_reader = getattr(self.provider, "target_reader", None)
+        if getattr(self.provider, "commands_only", False):
+            make_reader = getattr(self.provider, "intent_reader", None)
         reader = make_reader() if make_reader else None
         if reader is not None:
             pending = run.steps[run.completed :]
-            fields = await FieldEntry.identify(reader, run.objective, pending)
-            self._field_steps = {run.completed + i: entry for i, entry in fields.items()}
+            inputs = await identify_step_inputs(reader, run.objective, pending)
+            self._step_inputs = {run.completed + i: entry for i, entry in inputs.items()}
 
     async def _revise(self, run: Execution) -> None:
         self._revision_attempted = True
@@ -1172,7 +1237,7 @@ class SessionBrain(Brain):
             if self._stopping():
                 return
             run.revise_remaining(revision.steps)
-            await self._identify_fields(run)
+            await self._identify_inputs(run)
         except Exception:
             self.killswitch.trigger("Hermes nu a putut revizui pașii rămași în limitele cererii.")
             return
@@ -1254,14 +1319,18 @@ class SessionBrain(Brain):
             self.execution = Execution(task, limit, milestones)
             if self.cfg.visual_limit is not None and self.policy is None:
                 try:
-                    await self._identify_fields(self.execution)
+                    await self._identify_inputs(self.execution)
                 except Exception:
-                    return RunResult("unverified", error="Nu am putut verifica instrucțiunile pentru câmpuri.")
+                    return RunResult(
+                        "unverified", error="Nu am putut valida instrucțiunile pentru clicuri sau câmpuri."
+                    )
                 if self._stopping():
                     return RunResult("stopped", summary="interrupted while reading field assignments")
                 if not milestones:
-                    self.policy = self._field_steps.get(0)
-                    if self.policy and (limit < self.policy.minimum_actions or self.cfg.max_turns < 3):
+                    self.policy = self._step_inputs.get(0)
+                    if isinstance(self.policy, FieldEntry) and (
+                        limit < self.policy.minimum_actions or self.cfg.max_turns < 3
+                    ):
                         return RunResult("stopped", summary="request needs 2 actions and 3 turns")
             if milestones:
                 await self._publish_plan()
@@ -1272,9 +1341,13 @@ class SessionBrain(Brain):
             source: EvidenceSource = "model"
             if self.visual_verify or (request and request.checks):
                 source = "accessibility"
-            elif self.execution.actions == 1 and (
-                (request and request.limit == 1)
-                or (isinstance(self.policy, PointerOnly) and self.policy.finish_on_move)
+            elif (
+                isinstance(self.policy, FixedClick)
+                or self.execution.actions == 1
+                and (
+                    (request and request.limit == 1)
+                    or (isinstance(self.policy, PointerOnly) and self.policy.finish_on_move)
+                )
             ):
                 source = "acknowledgement"
             self.execution.complete_step(source)

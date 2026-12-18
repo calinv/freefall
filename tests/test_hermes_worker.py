@@ -44,6 +44,10 @@ def test_persistent_server_isolates_plans_and_revisions(agents, monkeypatch, cap
     assert [call.kwargs["model"] for call in agents.call_args_list] == [SMALL, SMALL, LARGE]
     for call, agent in zip(agents.call_args_list, (first, revision, last)):
         assert call.kwargs["base_url"] == "http://127.0.0.1:11434/v1"
+        options = call.kwargs["request_overrides"]
+        assert options["temperature"] == 0
+        schema = options["response_format"]["json_schema"]["schema"]
+        assert schema["required"] == ["steps"] and schema["additionalProperties"] is False
         assert call.kwargs["enabled_toolsets"] == []
         assert call.kwargs["skip_memory"] and call.kwargs["skip_context_files"]
         assert call.kwargs["skip_background_review"]

@@ -60,6 +60,22 @@ def plan_visual_task(
             api_key="ollama",
             provider="custom",
             model=model,
+            request_overrides={
+                "temperature": 0,
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "visual_plan",
+                        "strict": True,
+                        "schema": {
+                            "type": "object",
+                            "properties": {"steps": {"type": "array", "items": {"type": "string"}}},
+                            "required": ["steps"],
+                            "additionalProperties": False,
+                        },
+                    },
+                },
+            },
             enabled_toolsets=[],
             skip_context_files=True,
             skip_memory=True,
