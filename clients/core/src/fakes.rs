@@ -16,6 +16,7 @@ pub const FIXTURE_JPEG: &[u8] = include_bytes!("../fixtures/frame.jpg");
 pub const FIXTURE_SIZE: [u32; 2] = [1280, 800];
 
 pub struct FakeCapture {
+    pub sample_time: Rc<RefCell<Option<std::time::Instant>>>,
     pub display: DisplayInfo,
     pub windows: Vec<WindowInfo>,
     /// The owner the next frames report (Private mode). None = full screen.
@@ -26,6 +27,7 @@ pub struct FakeCapture {
 impl FakeCapture {
     pub fn new() -> Self {
         FakeCapture {
+            sample_time: Rc::default(),
             display: DisplayInfo {
                 id: 1,
                 width_pt: 1280.0,
@@ -47,6 +49,9 @@ impl Default for FakeCapture {
 }
 
 impl Capture for FakeCapture {
+    fn last_sample_time(&self) -> Option<std::time::Instant> {
+        *self.sample_time.borrow()
+    }
     fn displays(&self) -> Vec<DisplayInfo> {
         vec![self.display.clone()]
     }
@@ -176,6 +181,7 @@ impl ProcessProbe for FakeProbe {
 
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
+    pub sample_time: Rc<RefCell<Option<std::time::Instant>>>,
     pub grabs: Rc<RefCell<u32>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
@@ -204,6 +210,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let ax = FakeAccessibility::default();
     let input = FakeInput::default();
     let handles = FakeHandles {
+        sample_time: capture.sample_time.clone(),
         grabs: capture.grabs.clone(),
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),

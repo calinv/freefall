@@ -504,7 +504,9 @@ fn run_task(
         // A refused first capture (Private-mode plan or guard) used to leave
         // no trace: the run exited 0 with nothing on screen (#793).
         if c.visual_action.is_some() {
-            return Err("no fresh frame from the selected monitor; stopping without acting".into());
+            c.close_request();
+            output("no fresh frame from the selected monitor; stopping without acting".into());
+            return Err(TASK_STOPPED.into());
         }
         if c.interactive_action.is_some() {
             return Err("no fresh frame from the target app; stopping without acting".into());

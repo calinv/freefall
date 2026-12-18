@@ -15,6 +15,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Instant;
 
 use pipewire as pw;
 use pw::properties::properties;
@@ -307,6 +308,7 @@ impl PipeWireFrames {
                         let Some(mut buffer) = stream.dequeue_buffer() else {
                             return;
                         };
+                        let sampled_at = Instant::now();
                         let datas = buffer.datas_mut();
                         let Some(d) = datas.first_mut() else { return };
                         let (offset, size, stride) = {
@@ -335,6 +337,7 @@ impl PipeWireFrames {
                             return;
                         };
                         let frame = RawFrame {
+                            sampled_at,
                             width: w,
                             height: h,
                             stride,

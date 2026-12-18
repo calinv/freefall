@@ -31,6 +31,11 @@ pub trait Capture {
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
+    /// Arrival of the buffered source sample used by the last successful grab.
+    /// Synchronous screen reads have no separate sample clock.
+    fn last_sample_time(&self) -> Option<std::time::Instant> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

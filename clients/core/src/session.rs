@@ -140,6 +140,8 @@ pub(crate) struct ActionBudget {
     limit: u8,
     remaining: u8,
     after_seq: u32,
+    after_input: Option<Instant>,
+    last_sample: Option<Instant>,
     pub(crate) deadline: Option<Instant>,
 }
 
@@ -149,6 +151,8 @@ impl ActionBudget {
             limit,
             remaining: 0,
             after_seq: 0,
+            after_input: None,
+            last_sample: None,
             deadline: None,
         }
     }
@@ -515,6 +519,23 @@ impl<T: Transport> Client<T> {
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
             return Ok(false);
         }
+        if let Some(budget) = &mut self.visual_action
+            && let Some(sample) = self.b.capture.last_sample_time()
+        {
+            // Re-encoding a cached PipeWire buffer gives it a new sequence
+            // number. It still cannot show an input posted after it arrived.
+            if budget.after_input.is_some_and(|at| sample <= at) {
+                self.log.push("visual source: waiting for a post-input sample".into());
+                return Ok(false);
+            }
+            let reused = budget.last_sample == Some(sample);
+            budget.last_sample = Some(sample);
+            self.log.push(format!(
+                "visual source: frame #{} · age {} ms · reused={reused}",
+                self.seq + 1,
+                sample.elapsed().as_millis()
+            ));
+        }
         self.seq += 1;
         let seq = self.seq;
         let size = [frame.width, frame.height];
@@ -861,6 +882,13 @@ impl<T: Transport> Client<T> {
         } else {
             self.b.input.post(&events, self.cfg.mode, target)
         };
+        // Even a failed post may have sent part of the input. A pure move
+        // can leave a cursor-free stream completely static.
+        if let Some(budget) = &mut self.visual_action
+            && !matches!(line, Line::Move { .. })
+        {
+            budget.after_input = Some(Instant::now());
+        }
         match posted {
             Ok(via) => {
                 if let (Some(budget), Some(left)) = (&mut self.visual_action, remaining) {
@@ -1286,6 +1314,35 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn a_buffered_frame_cannot_cross_a_click_even_in_a_new_request() {
+        let (transport, _brain) = crate::transport::mem_pair();
+        let (backends, handles) = crate::fakes::backends(None);
+        let mut cfg = ClientConfig::new("freefall-linux/0.3");
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        let mut c = Client::new(cfg, transport, backends);
+        let mut budget = ActionBudget::new(1);
+        budget.arm();
+        c.visual_action = Some(budget);
+        handles.sample_time.replace(Some(Instant::now()));
+        assert!(c.capture_once().unwrap());
+        let click = serde_json::from_value(json!({"cmd_id":"first","line":"click 10 10","frame_seq":1})).unwrap();
+        assert!(c.run(&click).is_ok());
+        assert!(!c.capture_once().unwrap());
+        c.close_request();
+        assert!(!c.capture_once().unwrap());
+        assert_eq!(c.seq, 1);
+        // A newly delivered sample is valid even if the JPEG looks identical.
+        handles
+            .sample_time
+            .replace(Some(Instant::now() + Duration::from_millis(1)));
+        assert!(c.capture_once().unwrap());
+        assert_eq!(c.seq, 2);
+        assert!(c.capture_once().unwrap());
+        assert!(c.log.last().unwrap().ends_with("reused=true"));
     }
 
     #[test]

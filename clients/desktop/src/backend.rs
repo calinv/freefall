@@ -201,6 +201,11 @@ impl Control {
     }
 }
 fn request_status(line: String) -> Option<Event> {
+    if line.starts_with("no fresh frame from the selected monitor") {
+        return Some(Event::Blocked(
+            "Lipsește o imagine nouă de pe monitorul selectat. Nu am trimis comanda.".into(),
+        ));
+    }
     let error = line.starts_with("log: brain error");
     if (error || line.contains(" ok=false "))
         && !line.starts_with("say: ")
@@ -639,6 +644,9 @@ impl Worker {
                 Ok((b, hooks))
             },
             |line| {
+                if line.contains(": visual source: ") {
+                    eprintln!("desktop · {line}");
+                }
                 if let Some(event) = request_status(line) {
                     self.out.emit(event)
                 }

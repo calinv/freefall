@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Capture, Frame, Input};
 use freefall_client_core::plan::PlannedEvent;
@@ -376,6 +376,7 @@ impl Drop for PortalSession {
 /// The newest frame PipeWire delivered.
 #[derive(Debug, Clone)]
 pub struct RawFrame {
+    pub sampled_at: Instant,
     pub width: u32,
     pub height: u32,
     pub stride: usize,
@@ -391,6 +392,7 @@ pub trait FrameSource {
 pub struct PortalCapture {
     session: Rc<PortalSession>,
     frames: Box<dyn FrameSource>,
+    last_sample_time: Option<Instant>,
     /// Private mode: the app instance the user picked the window for.
     target: Option<TargetBinding>,
 }
@@ -400,6 +402,7 @@ impl PortalCapture {
         PortalCapture {
             session,
             frames,
+            last_sample_time: None,
             target,
         }
     }
@@ -408,8 +411,8 @@ impl PortalCapture {
         self.frames.latest().map(|f| [f.width, f.height])
     }
 
-    fn bounds(&self) -> Option<[f64; 4]> {
-        let b = self.session.stream.bounds(self.frame_size())?;
+    fn bounds(&self, size: Option<[u32; 2]>) -> Option<[f64; 4]> {
+        let b = self.session.stream.bounds(size)?;
         // A window stream is its own display: origin at 0,0.
         Some(if self.target.is_some() {
             [0.0, 0.0, b[2], b[3]]
@@ -421,8 +424,9 @@ impl PortalCapture {
 
 impl Capture for PortalCapture {
     fn displays(&self) -> Vec<DisplayInfo> {
-        let Some(b) = self.bounds() else { return Vec::new() };
-        let scale = self.frame_size().map(|f| f[0] as f64 / b[2]).unwrap_or(1.0);
+        let size = self.frame_size();
+        let Some(b) = self.bounds(size) else { return Vec::new() };
+        let scale = size.map(|f| f[0] as f64 / b[2]).unwrap_or(1.0);
         vec![DisplayInfo {
             id: 1,
             width_pt: b[2],
@@ -433,7 +437,7 @@ impl Capture for PortalCapture {
     }
 
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
-        (display == 1).then(|| self.bounds()).flatten()
+        (display == 1).then(|| self.bounds(self.frame_size())).flatten()
     }
 
     fn windows(&self) -> Vec<WindowInfo> {
@@ -445,7 +449,7 @@ impl Capture for PortalCapture {
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let f = self.frames.latest().ok_or("no frame from the compositor yet")?;
-        let bounds = self.bounds().ok_or("unknown stream size")?;
+        let bounds = self.bounds(Some([f.width, f.height])).ok_or("unknown stream size")?;
         let rgb = pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format)?;
         let full = Canvas {
             width: f.width,
@@ -469,12 +473,18 @@ impl Capture for PortalCapture {
             (true, _) => return Err("Private mode without a window stream".into()),
         };
         let canvas = canvas.fit_width(pixels::frame_width());
-        Ok(Frame {
+        let frame = Frame {
             jpeg: canvas.jpeg(pixels::JPEG_QUALITY)?,
             width: canvas.width,
             height: canvas.height,
             owner,
-        })
+        };
+        self.last_sample_time = Some(f.sampled_at);
+        Ok(frame)
+    }
+
+    fn last_sample_time(&self) -> Option<Instant> {
+        self.last_sample_time
     }
 }
 
