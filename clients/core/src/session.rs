@@ -276,6 +276,9 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        if self.visual_message.is_some() {
+            capabilities.push(ev::VISUAL_PLAN.to_string());
+        }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")

@@ -33,7 +33,7 @@ def visual(monkeypatch):
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
     monkeypatch.setenv("FREEFALL_HERMES", "1")
 
-    async def plan(task, limit):
+    async def plan(task, limit, model):
         assert task == TASK and limit == 2
         return VisualPlan.parse(json.dumps({"steps": STEPS}))
 
@@ -52,7 +52,7 @@ def test_progress_is_per_milestone_and_final_requires_ack(visual):
     ]
 
     async def run():
-        async with client(**VISUAL, confirmations=False) as (ws, session):
+        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
             session.cfg.provider = "ollama:fixture"
             await send(ws, "input.text.append", text=TASK, visual_action_limit=2)
             assert (await until(ws, "visual.plan")) == {"steps": [], "completed": 0}
@@ -80,7 +80,7 @@ def test_no_budget_reset(visual):
     visual.scripts = ["click 24 24", 'done "1: tab 5"', "click 55 24", "click 85 24"]
 
     async def run():
-        async with client(**VISUAL, confirmations=False) as (ws, session):
+        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
             session.cfg.provider = "ollama:fixture"
             await send(ws, "input.text.append", text=TASK, visual_action_limit=2)
             await browser_step(ws, "click 24 24", 0)
@@ -99,7 +99,7 @@ def test_planning_failure_does_not_fall_through(visual, monkeypatch):
     monkeypatch.setattr("freefall.server.dispatch.request_plan", fail)
 
     async def run():
-        async with client(**VISUAL, confirmations=False) as (ws, session):
+        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
             session.cfg.provider = "ollama:fixture"
             await send(ws, "input.text.append", text=TASK, visual_action_limit=2)
             error = (await until(ws, "error"))["message"]
@@ -129,7 +129,7 @@ def test_cancel_during_planning(visual, monkeypatch):
     monkeypatch.setattr("freefall.server.dispatch.request_plan", plan)
 
     async def run():
-        async with client(**VISUAL, confirmations=False) as (ws, session):
+        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
             session.cfg.provider = "ollama:fixture"
             await send(ws, "input.text.append", text=TASK, visual_action_limit=2)
             await asyncio.wait_for(waiting.wait(), 2)
@@ -154,7 +154,7 @@ def test_unreadable_final_call_retries_without_reposting(visual, monkeypatch):
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
 
     async def run():
-        async with client(**VISUAL, confirmations=False) as (ws, session):
+        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
             session.cfg.provider = "ollama:fixture"
             await send(ws, "input.text.append", text=TASK, visual_action_limit=2)
             await browser_step(ws, "click 24 24", 0)
@@ -166,5 +166,38 @@ def test_unreadable_final_call_retries_without_reposting(visual, monkeypatch):
             assert len(session.acted) == 2
             assert turn_of(model.calls[-1]) == turn_of(model.calls[-2])
             assert "No command ran this turn" in model.calls[-1]["messages"][1].content
+
+    asyncio.run(run())
+
+
+def test_local_qwen_profiles_share_one_model():
+    from freefall.server.visual_plan import planner_model
+
+    for tag in ("qwen3-vl:8b-instruct", "qwen3-vl:30b-a3b-instruct"):
+        assert planner_model(f"ollama:{tag}") == tag
+    with pytest.raises(ValueError):
+        planner_model("ollama:other")
+
+
+def test_legacy_client_runs_without_plan_events(visual, monkeypatch):
+    visual.scripts = ['done "1: Tab 5 active"', 'done "2: Tab 6 active"']
+
+    async def run():
+        async with client(**VISUAL, confirmations=False) as (ws, session):
+            session.cfg.provider = "ollama:fixture"
+            emitted = []
+            original = session.emit
+
+            async def collect(kind, **data):
+                emitted.append(kind)
+                await original(kind, **data)
+
+            monkeypatch.setattr(session, "emit", collect)
+            await send(ws, "input.text.append", text=TASK, visual_action_limit=2)
+            (done,) = (await until(ws, "computer.commands"))["cmds"]
+            assert done["line"] == 'done "2: Tab 6 active"'
+            await ack(ws, done)
+            await until(ws, "task.updated", state="done")
+            assert "visual.plan" not in emitted
 
     asyncio.run(run())

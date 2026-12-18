@@ -213,6 +213,8 @@ pub struct RunHooks {
     /// the bundled brain). None: the token a launcher put in the environment
     /// for this brain URL, if any (`owner::from_env`).
     pub owner_token: Option<String>,
+    /// Install before session.create so the brain can negotiate plan updates.
+    pub visual_message: Option<crate::session::VisualMessage>,
 }
 
 impl RunHooks {
@@ -224,6 +226,7 @@ impl RunHooks {
             user_events: Box::new(Vec::new),
             consent: None,
             owner_token: None,
+            visual_message: None,
         }
     }
 }
@@ -446,6 +449,7 @@ fn connect(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    c.visual_message = hooks.visual_message;
     let created = c.start(Duration::from_secs(5))?;
     if let Some(Actions::Visual(limit)) = actions {
         if created.visual_actions != Some(true) {
@@ -772,6 +776,7 @@ mod tests {
 
     /// What a stub brain received: frames, and the kinds of text messages.
     struct Received {
+        plan: bool,
         frames: usize,
         kinds: Vec<String>,
         requests: Vec<serde_json::Value>,
@@ -792,6 +797,7 @@ mod tests {
             stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             let mut ws = tungstenite::accept(stream).unwrap();
             let mut got = Received {
+                plan: false,
                 frames: 0,
                 kinds: Vec::new(),
                 requests: Vec::new(),
@@ -804,6 +810,11 @@ mod tests {
                         let kind = v["type"].as_str().unwrap_or_default().to_string();
                         let reply = match kind.as_str() {
                             ev::SESSION_CREATE => {
+                                got.plan = v["data"]["capabilities"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .any(|c| c == ev::VISUAL_PLAN);
                                 let mut response = created.clone();
                                 if let Some(nonce) = v["data"]["owner_nonce"].as_str() {
                                     assert_eq!(v["data"]["drive_consent"], true);
@@ -928,6 +939,34 @@ mod tests {
             )
             .unwrap_err();
             assert!(err.contains(if valid { "CONTROL" } else { "local brain" }));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn visual_ui_negotiates_plan_only_with_a_message_handler() {
+        for display in [false, true] {
+            let mut hello = anthropic_brain();
+            hello["visual_actions"] = true.into();
+            let (url, brain) = stub_brain(hello);
+            let (a, limit) = parse_visual_args(&s(&["--brain", &url, "--mode", "drive"])).unwrap();
+            let mut hooks = RunHooks::fake();
+            hooks.consent = Some(consent::Gate::new(None, false, Box::new(|_| Some("yes".into()))));
+            if display {
+                hooks.visual_message = Some(Box::new(|_| {}));
+            }
+            run_visual_ui(
+                "test",
+                &a,
+                limit,
+                TEST_OWNER.into(),
+                |_| Some("CONTROL".into()),
+                || Ok((fakes::backends(None).0, hooks)),
+                |_| {},
+                |_, _| Ok(None),
+            )
+            .unwrap();
+            assert_eq!(brain.join().unwrap().plan, display);
         }
     }
 

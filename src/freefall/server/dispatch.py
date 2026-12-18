@@ -23,7 +23,7 @@ from ..tasks.routines import Recording
 from ..capture.ring import shows_after
 from .interactive import BrowserNavigation, ElementRequest
 from .media_button import locate_media_button
-from .visual_plan import VisualPlan, request_plan
+from .visual_plan import VisualPlan, planner_model, request_plan
 
 
 def target(cmd, frame):
@@ -983,6 +983,8 @@ class SessionBrain(Brain):
         return result
 
     async def _publish_plan(self):
+        if "visual.plan" not in self.executor.s.capabilities:
+            return
         assert self.visual_plan
         await self.executor.s.emit(
             "visual.plan", steps=list(self.visual_plan.steps), completed=self.visual_plan.completed
@@ -1044,13 +1046,14 @@ class SessionBrain(Brain):
             and os.getenv("FREEFALL_HERMES") == "1"
             and not (self.navigation or self.pause_only or self.hover_only)
         ):
-            await self.executor.s.emit("visual.plan", steps=[], completed=0)
+            if "visual.plan" in self.executor.s.capabilities:
+                await self.executor.s.emit("visual.plan", steps=[], completed=0)
             try:
-                self.visual_plan = await request_plan(task, self.cfg.visual_limit)
+                self.visual_plan = await request_plan(task, self.cfg.visual_limit, planner_model(self.provider.name))
             except Exception:
                 return RunResult(
                     "error",
-                    error="Hermes nu a produs un plan valid. Verifică instalarea și modelul Qwen 30B în Ollama.",
+                    error="Hermes nu a produs un plan valid. Verifică instalarea și modelul Qwen local în Ollama.",
                 )
             if self._stopping():
                 return RunResult("stopped", summary="interrupted while planning")

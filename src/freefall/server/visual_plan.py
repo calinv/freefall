@@ -57,7 +57,17 @@ class VisualPlan:
         }
 
 
-async def request_plan(task: str, limit: int) -> VisualPlan:
+def planner_model(visual_provider: str) -> str:
+    """A local visual session must never implicitly load another Ollama model."""
+    vendor, _, model = visual_provider.partition(":")
+    if vendor == "ollama":
+        if model not in {"qwen3-vl:8b-instruct", "qwen3-vl:30b-a3b-instruct"}:
+            raise ValueError("unsupported Ollama profile")
+        return model
+    return "qwen3-vl:30b-a3b-instruct"
+
+
+async def request_plan(task: str, limit: int, model: str) -> VisualPlan:
     from mcp import ClientSession, StdioServerParameters, stdio_client
 
     python = Path(os.getenv("FREEFALL_HERMES_PYTHON", ".scratch/hermes-venv/bin/python")).absolute()
@@ -72,7 +82,9 @@ async def request_plan(task: str, limit: int) -> VisualPlan:
             )
             async with stdio_client(params, errlog=errors) as streams, ClientSession(*streams) as client:
                 await client.initialize()
-                result = await client.call_tool("plan_visual_task", {"objective": task, "action_limit": limit})
+                result = await client.call_tool(
+                    "plan_visual_task", {"objective": task, "action_limit": limit, "model": model}
+                )
     if result.isError or len(result.content) != 1 or result.content[0].type != "text":
         raise ValueError("Hermes planning failed")
     return VisualPlan.parse(result.content[0].text)

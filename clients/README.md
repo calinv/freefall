@@ -217,8 +217,10 @@ uses the visual planner and ordinary keyboard and pointer events.
 Run `scripts/install-hermes.sh` from the checkout with `uv`, `unzip`,
 `sha256sum` and `curl` available. The installer uses the upstream Hermes
 lockfile and a separate Python 3.14 environment in `.scratch/hermes-venv`.
-The planner requires `qwen3-vl:30b-a3b-instruct` on Ollama at
-`127.0.0.1:11434` even if you select a different visual model.
+The planner uses Ollama at `127.0.0.1:11434`. Selecting Qwen3-VL 8B
+uses `qwen3-vl:8b-instruct` for both planning and vision. Other desktop
+profiles use `qwen3-vl:30b-a3b-instruct` for planning. No automatic
+switch to another model occurs on failure.
 
 Before starting control, check **Planificator local Hermes** in the
 history panel. Brain sends the request text and physical action limit

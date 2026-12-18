@@ -378,12 +378,6 @@ impl Worker {
             }
         }));
         let w = self.clone();
-        c.visual_message = Some(Box::new(move |raw| {
-            if let Some(event) = visual_event(raw) {
-                w.out.emit(event)
-            }
-        }));
-        let w = self.clone();
         let approved = Rc::new(RefCell::new(None));
         let confirmed = approved.clone();
         c.visual_confirm = Some(Box::new(move |r| {
@@ -516,6 +510,12 @@ impl Worker {
                 }
                 self.selection.check_layout()?;
                 eprintln!("desktop · {}", self.selection.label());
+                let w = self.clone();
+                hooks.visual_message = Some(Box::new(move |raw| {
+                    if let Some(event) = visual_event(raw) {
+                        w.out.emit(event)
+                    }
+                }));
                 *self.monitor.borrow_mut() = hooks.user_events;
                 let w = self.clone();
                 hooks.user_events = Box::new(move || {

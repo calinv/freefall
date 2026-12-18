@@ -861,7 +861,11 @@ impl App {
         if self.session.is_none() {
             caption(
                 ui,
-                "Hermes trimite textul cererii către Qwen 30B prin Ollama local, fără capturi de ecran.",
+                if self.model == 0 {
+                    "Hermes trimite textul cererii către Qwen 8B prin Ollama local, fără capturi de ecran."
+                } else {
+                    "Hermes trimite textul cererii către Qwen 30B prin Ollama local, fără capturi de ecran."
+                },
             );
         }
         if let Some(plan) = &self.plan {

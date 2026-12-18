@@ -195,6 +195,7 @@ fn session_with_backends(a: &Args, gate: Gate, real: Real, sharing: String) -> R
         // What is shared, printed once the user said yes.
         consent: Some(gate.sharing(sharing)),
         owner_token: None,
+        visual_message: None,
     };
     Ok((real.backends, hooks))
 }

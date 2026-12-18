@@ -104,8 +104,8 @@ pub const BRAIN_TO_CLIENT: [&str; 18] = [
     ev::AX_QUERY,
 ];
 
-/// Capabilities this skeleton implements. `live` and `voice.out` come later.
-pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+/// Capabilities available to Rust clients. Sessions advertise the supported subset.
+pub const CAPABILITIES: [&str; 3] = ["ax.query", "ax.elements", ev::VISUAL_PLAN];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]

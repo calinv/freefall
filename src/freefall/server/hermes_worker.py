@@ -22,8 +22,10 @@ Do not include coordinates, keystrokes, explanations, or a separate verification
 If the request is simple, use one goal. Each goal must fit in 200 characters."""
 
 
-def plan_visual_task(objective: str, action_limit: int) -> str:
+def plan_visual_task(objective: str, action_limit: int, model: str) -> str:
     """Return suggested milestones for a Freefall visual task."""
+    if model not in {"qwen3-vl:8b-instruct", "qwen3-vl:30b-a3b-instruct"}:
+        raise ValueError("Unsupported local model")
     with redirect_stdout(sys.stderr):
         from run_agent import AIAgent
 
@@ -31,7 +33,7 @@ def plan_visual_task(objective: str, action_limit: int) -> str:
             base_url="http://127.0.0.1:11434/v1",
             api_key="ollama",
             provider="custom",
-            model="qwen3-vl:30b-a3b-instruct",
+            model=model,
             enabled_toolsets=[],
             skip_context_files=True,
             skip_memory=True,

@@ -105,8 +105,9 @@ The elapsed time `ms` runs from the planner request to line completion
 (zero for direct input). Traces include normalized key chords, character
 counts and fixed reason codes. They omit typed text and spoken summaries.
 
-Each `visual.plan` event replaces the displayed plan. An empty `steps`
-list and `completed: 0` indicate planning. Otherwise, `steps` lists up to
+The brain sends `visual.plan` only when the client includes `visual.plan`
+in `session.create` capabilities. Each event replaces the displayed plan.
+An empty `steps` list and `completed: 0` indicate planning. Otherwise, `steps` lists up to
 eight descriptions of 1–200 characters each. The first `completed` steps
 are done. This count cannot exceed the list length. The plan is for
 display only and grants no input authority.
