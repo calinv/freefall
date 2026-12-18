@@ -143,7 +143,7 @@ in the shared area for each request, excluding its own window. Each task
 keeps that window for the duration of its inputs. To pin one, click its
 row. **Folosește prim-planul** returns to automatic selection.
 
-Try `Deschide browserul`, `Treci la Spotify` or `Schimbă fereastra` as
+Try `Deschide browserul`, `Treci la Kate` or `Schimbă fereastra` as
 separate commands. The local brain receives application identifiers in
 stacking order and the selected index. It resolves a browser request
 using the selected browser first, then an open window of the default
@@ -193,15 +193,12 @@ the frame, target, measured positions and input outcome to the terminal.
 After repeated duplicate proposals the final retry only checks the visual
 outcome. It cannot issue another click.
 
-For a standalone `pause spotify` or `Pune pauză la Spotify`, the brain
-checks the area around the proposed click for a bright circular Pause
-button with dark bars. It submits the centre through the normal safety
-checks. It looks for a Play triangle at the same position in a fresh
-frame and never retries the toggle. This confirms a visual change only.
-Small, ambiguous or differently styled controls may be refused. A single
-monitor gives small buttons more pixels in the shared frame.
+For state changes, the visual model checks the current state and the
+effect on the next screenshot. Its description is a model assessment.
+The client posts the approved coordinates without application-specific
+corrections. Choose step mode to review inputs on unfamiliar interfaces.
 
-`Minimizează fereastra Spotify` and `Minimizează fereastra` use KWin to
+`Minimizează fereastra Kate` and `Minimizează fereastra` use KWin to
 minimize a named or selected window and check its state. This works
 without locating a title bar button. A subsequent command inside that
 window restores it to the foreground.
@@ -231,12 +228,12 @@ All milestones share the original action limit. Stop sharing to change
 the planner. The checkbox resets when the session ends.
 
 Direct shortcuts, local window selection, constrained browser navigation,
-hover-only and pause-only requests keep their existing execution paths.
+and hover-only requests keep their existing execution paths.
 Other visual requests use one plan of up to eight milestones. If planning
 fails, Freefall stops the request before posting input. It never grants
 Hermes access to the general Freefall MCP server.
 
-See the [implementation and evaluation plan](../docs/plan-freefall-hermes.md).
+See the [implementation and evaluation plan](../docs/ROADMAP.md) and [shared architecture](../docs/architecture/README.md).
 
 ### Visual control from the KDE Plasma 6 console
 
