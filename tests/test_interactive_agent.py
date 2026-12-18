@@ -306,8 +306,8 @@ def test_visual_browser_search_observes_each_input_before_finishing(planner):
             assert len(planner.calls) == 7
             prompt = planner.calls[0]["messages"][0].content
             assert "exactly ONE command" in prompt and "at most 6" not in prompt
-            assert "ctrl+l" in prompt
-            assert "A search is complete" in planner.calls[-1]["messages"][1].content
+            assert "Check focus before typing" in prompt
+            assert "Read-only visual verification" in planner.calls[-1]["messages"][0].content
 
     asyncio.run(run())
 
@@ -453,16 +453,14 @@ def test_visual_hover_rejects_even_a_first_click(planner):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("final", ['done "Playing, shuffle enabled"\n', "click 38 38\n"])
+@pytest.mark.parametrize("final", ['done "Setting enabled"\n', "click 38 38\n"])
 def test_final_retry_after_duplicate_clicks_cannot_toggle_again(planner, final):
     planner.scripts = ["click 24 24\n"] * 3 + [final]
 
     async def run():
         async with client(**VISUAL) as (ws, session):
             session.cfg.provider = "ollama:fixture"
-            await send(
-                ws, "input.text.append", text="porneste lista mea de liked songs in mod random", visual_action_limit=6
-            )
+            await send(ws, "input.text.append", text="Activează opțiunea selectată", visual_action_limit=6)
             (click,) = (await until(ws, "computer.commands"))["cmds"]
             await ack(ws, click)
             await frame(ws, 18, 1.5, "red", captured=1.5)
@@ -475,70 +473,54 @@ def test_final_retry_after_duplicate_clicks_cannot_toggle_again(planner, final):
                 await until(ws, "task.updated", state="stopped")
             assert [v for _, v, _ in session.acted] == ["click"]
             assert "Read-only visual verification" in planner.calls[-1]["messages"][0].content
-            assert "shuffle enabled" in planner.calls[0]["messages"][1].content
+            assert "current state" in planner.calls[0]["messages"][0].content
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("after", ["play", "pause", "delayed"])
-def test_pause_targets_centre_and_checks_fresh_glyph_once(planner, monkeypatch, after):
-    from PIL import Image
-    from test_server import HEADER
-    from test_media_button import _button, _jpeg
-
+@pytest.mark.parametrize("task", ["Pune pauză la Spotify.", "Pause VLC", "Activează notificările"])
+def test_state_changes_use_the_same_visual_path(planner, monkeypatch, task):
     monkeypatch.setenv("FREEFALL_DESKTOP_TRACE", "1")
-    planner.scripts = ['click 53 31\nclick 60 40\ndone "early"\n']
-
-    async def show(ws, seq, kind, captured):
-        img = Image.new("RGB", (128, 96), "#181818")
-        _button(img, kind, x=64, y=48)
-        await ws.send(HEADER.pack(1, captured, seq) + _jpeg(img))
-        await send(ws, "media.frame.meta", seq=seq, display=7, captured=captured)
+    planner.scripts = ['click 53 31\nclick 60 40\ndone "early"\n', 'done "state changed"']
 
     async def run():
         async with client(**VISUAL, confirmations=False) as (ws, session):
             session.cfg.provider = "ollama:fixture"
-            await show(ws, 18, "pause", 0.6)
-            await send(ws, "input.text.append", text="pause spotify", visual_action_limit=6)
+            await send(ws, "input.text.append", text=task, visual_action_limit=2)
             proposal = await until(ws, "visual.trace")
-            assert (proposal["x"], proposal["y"]) == (64, 48)
+            assert (proposal["x"], proposal["y"]) == (53, 31)
             safety = await until(ws, "computer.safety.started")
             (cmd,) = (await until(ws, "computer.commands"))["cmds"]
             assert cmd["target"] == safety["target"]
-            assert cmd["line"] == "click 64 48"
-            await show(ws, 19, "play", 0.8)
+            assert cmd["line"] == "click 53 31"
             await ack(ws, cmd)
-            await show(ws, 20, "play" if after == "play" else "pause", 1.5)
-            if after == "delayed":
-                await show(ws, 21, "play", 2.0)
-            await until(ws, "task.updated", state="stopped" if after == "pause" else "done")
-            assert len(planner.calls) == 1
+            await frame(ws, 18, 1.5, "red", captured=1.5)
+            (done,) = (await until(ws, "computer.commands"))["cmds"]
+            assert done["line"] == 'done "state changed"' and done["seq"] == 18
+            await ack(ws, done)
+            await until(ws, "task.updated", state="done")
             assert [v for _, v, _ in session.acted] == ["click"]
+            assert len(planner.calls) == 2
+            for call in planner.calls:
+                prompt = call["messages"][0].content.lower()
+                assert all(word not in prompt for word in ("spotify", "shuffle", "playback", "pause button"))
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("kind", ["play", "blank"])
-def test_pause_never_clicks_play_or_unidentified_target(planner, kind):
-    from PIL import Image
-    from test_server import HEADER
-    from test_media_button import _button, _jpeg
-
-    planner.scripts = ["click 64 48\nclick 60 40\n"]
+@pytest.mark.parametrize("task", ["Pune pauză la Spotify.", "Turn on notification alerts"])
+def test_uncertain_state_can_ask_without_input(planner, task):
+    planner.scripts = ['say "Which control?"']
 
     async def run():
         async with client(**VISUAL, confirmations=False) as (ws, session):
             session.cfg.provider = "ollama:fixture"
-            img = Image.new("RGB", (128, 96))
-            _button(img, kind, x=64, y=48)
-            await ws.send(HEADER.pack(1, 0.6, 18) + _jpeg(img))
-            await send(ws, "media.frame.meta", seq=18, display=7, captured=0.6)
-            await send(ws, "input.text.append", text="Pune pauză la Spotify.", visual_action_limit=6)
+            await send(ws, "input.text.append", text=task, visual_action_limit=2)
             (cmd,) = (await until(ws, "computer.commands"))["cmds"]
-            assert cmd["line"].startswith("say ") and "Nu am dat clic" in cmd["line"]
+            assert cmd["line"] == 'say "Which control?"'
             await ack(ws, cmd)
             await until(ws, "task.updated", state="done")
-            assert not any(v == "click" for _, v, _ in session.acted)
+            assert not session.acted
 
     asyncio.run(run())
 

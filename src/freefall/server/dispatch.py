@@ -3,7 +3,6 @@
 import base64
 import math
 import os
-import re
 import uuid
 from contextlib import suppress
 from io import BytesIO
@@ -22,8 +21,7 @@ from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.execution import EvidenceSource, Execution
 from ..tasks.routines import Recording
 from ..capture.ring import shows_after
-from .interactive import BrowserNavigation, ElementRequest
-from .media_button import locate_media_button
+from .interactive import ElementRequest, InputPolicy, input_policy
 from .visual_plan import accepts_evidence, milestone_hint, planner_model, request_plan
 
 
@@ -423,11 +421,9 @@ class SessionBrain(Brain):
     evidence_only = False
     element_request: ElementRequest | None = None
     visual_browser = False
-    navigation: BrowserNavigation | None = None
+    policy: InputPolicy | None = None
     visual_idle_turns = 0
     last_visual = None
-    pause_only = False
-    hover_only = False
     review_only = False
     recording: Recording | None = None
     _recoveries = 0
@@ -524,50 +520,6 @@ class SessionBrain(Brain):
             el["dialog"] = context
         return el
 
-    def ground_command(self, cmd, frame):
-        if not self.pause_only or cmd.verb in {"say", "inspect"}:
-            return cmd
-        # A standalone pause request must never toggle a Play button. Use the
-        # same frame for local recognition, the safety gate, and the UI trace.
-        message = "Nu pot identifica sigur butonul Pauză. Nu am dat clic."
-        if cmd.verb == "click" and cmd.args["button"] == "left" and cmd.args["count"] == 1 and not self.visual_count:
-            x, y = cmd.args["x"], cmd.args["y"]
-            button = locate_media_button(frame.jpeg, x, y)
-            if button:
-                kind, cx, cy = button
-                if kind == "pause":
-                    self.visual_log(f"pause · frame #{frame.seq} · model ({x}, {y}) · centre ({cx}, {cy})")
-                    return Command(
-                        "click", dict(cmd.args, x=cx, y=cy), f"click {cx} {cy}", cmd.index, source=cmd.as_written
-                    )
-                message = "Butonul arată Play. Nu am dat clic."
-        return Command("say", {"text": message}, f'say "{message}"', cmd.index)
-
-    async def verify_pause(self, frame):
-        # A single click only. A second observation tolerates a delayed repaint.
-        args = self._last_mutating_cmd.args
-        x, y = args["x"], args["y"]
-        for attempt in range(2):
-            if frame is None or self.executor.s.frame_hold(frame) is not None or self._stopping():
-                break
-            control = locate_media_button(frame.jpeg, x, y)
-            if control and control[0] == "play" and math.hypot(control[1] - x, control[2] - y) <= 3:
-                # This specific change settles the click even when the small
-                # icon falls below the whole-screen change threshold.
-                self._last_mutating_cmd = None
-                self._done_summary = "Pauză confirmată vizual. Butonul arată Play."
-                self.visual_log(f"pause verified · frame #{frame.seq}")
-                return
-            if not attempt:
-                seq = frame.seq
-                frame = await self.ring.wait_for(
-                    lambda f, seq=seq: (
-                        f.seq > seq and shows_after(f, self._last_dispatch_t, self._last_posted_client_t)
-                    ),
-                    1.5,
-                )
-        self.killswitch.trigger("Nu am putut confirma pauza vizual. Nu repet clicul.")
-
     trace_source = "model"
 
     async def _trace(self, cmd, timing, frame, *, cmd_id=None, reason=None):
@@ -606,31 +558,25 @@ class SessionBrain(Brain):
                 if request
                 else {"move", "click", "double", "drag", "scroll", "type", "press", "inspect", "say", "done"}
             )
-            if self.hover_only:
-                # Hover requests must never fall back to clicking. After
-                # the pointer has moved only observation and replies remain.
-                allowed = {"inspect", "say", "done"}
-                if self.visual_count == 0:
-                    allowed.add("move")
             if self.review_only:
                 allowed = {"say", "done"}
             # Never run the tail of a plan against the pre-action table. Even
             # "done" in that tail assumes the discarded actions took place.
-            outside_navigation = self.navigation and not self.navigation.permits(cmd, self.visual_count)
+            outside_policy = self.policy and not self.policy.permits(cmd, self.visual_count)
             if (
                 self._discard_tail
                 or cmd.verb not in allowed
-                or outside_navigation
+                or outside_policy
                 or (self._turn_mutated and cmd.verb != "done")
             ):
                 if assessment:
                     assessment.cancel()
                 self._not_run(cmd)
                 timing.extra["skipped"] = True
-                reason = "tail" if self._discard_tail else "navigation" if outside_navigation else "unsupported"
+                reason = "tail" if self._discard_tail else self.policy.reason if outside_policy else "unsupported"
                 await self._trace(cmd, timing, frame, reason=reason)
                 if not self._discard_tail:
-                    self._visual_skip = "blocked browser action" if outside_navigation else "unsupported command"
+                    self._visual_skip = "blocked by request constraint" if outside_policy else "unsupported command"
                     self.feedback.append(
                         "Remaining lines skipped. Replan from the current screenshot using one action."
                     )
@@ -771,9 +717,8 @@ class SessionBrain(Brain):
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
             self.interrupt("command rejected")
-            if self.navigation:
-                # Never submit the address bar after a denied or partial write.
-                self.killswitch.trigger("browser input failed or was declined")
+            if self.policy:
+                self.killswitch.trigger("constrained input failed or was declined")
             elif error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
@@ -867,10 +812,10 @@ class SessionBrain(Brain):
             and self._visual_skip == "duplicate action blocked"
         )
         self._visual_skip = None
-        prepared = self.navigation.address_command(self.visual_count) if self.navigation else None
+        prepared = self.policy.prepared(self.visual_count) if self.policy else None
         self.trace_source = "keyboard" if prepared else "model"
-        if self.navigation and not prepared:
-            self.feedback.append(self.navigation.hint(self.visual_count))
+        if self.policy and not prepared:
+            self.feedback.append(self.policy.hint(self.visual_count))
         run = self.execution
         exhausted = self.cfg.visual_limit is not None and run is not None and run.remaining == 0
         if self.cfg.visual_limit is not None and run:
@@ -892,7 +837,7 @@ class SessionBrain(Brain):
             self.visual_idle_turns = 0
             return result
         if prepared and (self._stopping() or not self._turn_mutated or not self._last_mutating_cmd):
-            self.killswitch.trigger("address bar input was interrupted")
+            self.killswitch.trigger("prepared input was interrupted")
             return result
         request = self.element_request
         if self.cfg.visual_limit is not None and not self._stopping():
@@ -940,9 +885,6 @@ class SessionBrain(Brain):
                     f"visual turn {turn} · {self.visual_count}/{self.cfg.visual_limit} "
                     f"{self._last_mutating_cmd.verb} · frame #{frame.seq}"
                 )
-                if self.pause_only and self._last_mutating_cmd.verb == "click":
-                    await self.verify_pause(frame)
-                    return result
                 if run.milestones:
                     self.feedback.append(
                         "One action ran. Inspect the new screenshot for evidence of the current milestone."
@@ -953,15 +895,6 @@ class SessionBrain(Brain):
                     "First check if the task is already complete in this screenshot. "
                     'If complete, respond with done "summary" now. Otherwise choose the next missing step.'
                 )
-                if (
-                    self._last_mutating_cmd.verb in {"click", "press"}
-                    and self.visual_count > 1
-                    and re.search(r"\b(?:search|caut[ăa])\b", self.task, re.I)
-                ):
-                    self.feedback.append(
-                        "A search is complete when results for the requested query are visible. "
-                        "If that was the goal, reply done immediately. Follow links only if requested."
-                    )
         if request is not None:
             error = await request.observe(self, run)
             if error:
@@ -999,61 +932,18 @@ class SessionBrain(Brain):
 
     async def run(self, task):
         if self.cfg.visual_limit is not None:
-            self.pause_only = bool(
-                re.fullmatch(
-                    r"(?:(?:pune|d[ăa]|apas[ăa](?: pe)?(?: butonul)?)\s+)?(?:pause|pauz[ăa])"
-                    r"(?:\s+(?:(?:la|pe|în|in)\s+)?(?:spotify|muzic[ăa]|redare|playback))?[.!?]?",
-                    task.strip(),
-                    re.I,
-                )
-            )
-            if self.pause_only:
-                self.hints.append(
-                    "Find the circular Pause control with two vertical bars in the playback bar. "
-                    "Click its centre once. Avoid keyboard shortcuts. If unsure or paused, use say."
-                )
-            self.hover_only = bool(
-                re.match(
-                    r"^(?:mut[ăa]|du|deplaseaz[ăa]|move|hover)\s+(?:(?:doar|the)\s+)?(?:cursor|mouse|pointer)",
-                    task,
-                    re.I,
-                )
-                and (
-                    re.search(r"\b(?:f[ăa]r[ăa] (?:s[ăa] dai )?clic[k]?|without clicking|no click)\b", task, re.I)
-                    or not re.search(r"\b(?:[sș]i|apoi|and|then|click|clic|apas[ăa])\b|[,;]", task, re.I)
-                )
-            )
-            if self.hover_only:
-                self.hints.append("Hover only. Use move X Y once, then done. No clicks, typing or keys.")
-            if re.match(r"^(?:porne[sș]te|red[ăa]|play|start)\b", task, re.I) and re.search(
-                r"\b(?:random|shuffle|aleatoriu)\b", task, re.I
-            ):
-                self.hints.append(
-                    "Goal: play the requested music with shuffle enabled. Check the latest screenshot. "
-                    "Opening the list and enabling shuffle alone do not start playback. "
-                    "If you see Play or Paused, playback has NOT started. Use Play once if still needed. "
-                    "Only finish when the correct list, shuffle On and active playback (Pause button or Playing) "
-                    "are all visible. Never click Pause. If unsure, ask with say."
-                )
-        if self.visual_browser and self.cfg.visual_limit is not None:
             try:
-                self.navigation = BrowserNavigation.parse(task)
+                self.policy = input_policy(task, browser=self.visual_browser)
             except ValueError as exc:
                 return RunResult("stopped", summary=str(exc))
-            if self.navigation:
-                needed = 5 if self.navigation.query else 3
+            if self.policy:
+                needed = self.policy.minimum_actions
                 if self.cfg.visual_limit < needed or self.cfg.max_turns < needed + 1:
-                    return RunResult(
-                        "stopped", summary=f"browser navigation needs {needed} actions and a verification turn"
-                    )
+                    return RunResult("stopped", summary=f"request needs {needed} actions and a verification turn")
         milestones = ()
         # Leave narrowly constrained, deterministic paths intact. Hermes has
         # no command channel and cannot grant another action budget.
-        if (
-            self.cfg.visual_limit is not None
-            and os.getenv("FREEFALL_HERMES") == "1"
-            and not (self.navigation or self.pause_only or self.hover_only)
-        ):
+        if self.cfg.visual_limit is not None and os.getenv("FREEFALL_HERMES") == "1" and self.policy is None:
             await self._publish_plan()
             try:
                 plan = await request_plan(task, self.cfg.visual_limit, planner_model(self.provider.name))
@@ -1071,8 +961,6 @@ class SessionBrain(Brain):
             if milestones:
                 await self._publish_plan()
         result = await super().run(task)
-        if self.pause_only and self.visual_count and result.status == "done":
-            await self.executor.s.emit("say", text=result.summary)
         await self.report_updates()
         request = self.element_request
         if request and request.checks and result.status in {"done", "asked"}:
@@ -1089,8 +977,6 @@ class SessionBrain(Brain):
                 source = "accessibility"
             elif request and request.limit == 1 and self.execution.actions == 1:
                 source = "acknowledgement"
-            elif self.pause_only and self.visual_count:
-                source = "visual"
             self.execution.complete_step(source)
             if milestones:
                 await self._publish_plan()

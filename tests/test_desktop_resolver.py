@@ -52,8 +52,8 @@ def test_default_before_topmost_unless_selected_browser():
         ("Microsoft Edge", "microsoft-edge"),
         ("Chromium", "chromium-browser"),
         ("Brave", "com.brave.Browser"),
-        ("Spotify", "com.spotify.Client"),
-        ("Spotify", "com.spotify.Spotify"),
+        ("Orbit", "org.orbit.Client.desktop"),
+        ("Quill", "io.example.Quill"),
     ],
 )
 def test_named_window_overrides_selected_other_app(target, app):
@@ -61,10 +61,17 @@ def test_named_window_overrides_selected_other_app(target, app):
 
 
 def test_specific_target_preserves_order_and_selection():
-    apps = ["spotify-helper", "spotify", "Spotify"]
-    assert resolve("switch to Spotify", *apps) == dict(action="focus", index=1)
-    assert resolve("switch to Spotify", *apps, selected=2) == dict(action="focus", index=2)
+    apps = ["orbit-helper", "orbit", "Orbit"]
+    assert resolve("switch to Orbit", *apps) == dict(action="focus", index=1)
+    assert resolve("switch to Orbit", *apps, selected=2) == dict(action="focus", index=2)
     assert resolve("Deschide Firefox", *apps, "chrome", default_browser="google-chrome") == dict(action="continue")
+
+
+def test_generic_role_requires_a_whole_product_name():
+    apps = ("org.orbit.Editor", "org.orbital.Client", "orbit.Client", "org.orbit.ClientHelper")
+    assert resolve("switch to Orbit", *apps) == dict(action="continue")
+    assert resolve("switch to Client", "org.orbit.Client", "io.quill.Client") == dict(action="continue")
+    assert resolve("open browser", "org.orbit.Browser")["action"] == "ask"
 
 
 def test_no_open_browser():
@@ -86,11 +93,11 @@ def test_no_open_browser():
         "open new tab",
         "switch to the next tab",
         "press ctrl+t",
-        "open spot",
+        "open orb",
     ],
 )
 def test_normal_tasks_continue(text):
-    assert resolve(text, "firefox", "chrome", "spotify", default_browser="chrome") == dict(action="continue")
+    assert resolve(text, "firefox", "chrome", "orbit", default_browser="chrome") == dict(action="continue")
 
 
 @pytest.mark.parametrize(

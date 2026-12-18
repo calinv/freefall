@@ -101,10 +101,10 @@ mod tests {
         assert_eq!(choices.len(), 3);
         assert_eq!(choices[1].label(), "DP-2 · 1920 × 1080");
         assert_eq!(choices[2].region(), [0., 0., 3968., 1280.]);
-        let spotify = json!({"region":[2048,0,1920,1080]});
-        assert!(choices[0].check_window(&spotify).is_err());
-        assert!(choices[1].check_window(&spotify).is_ok());
-        assert!(choices[2].check_window(&spotify).is_ok());
+        let window = json!({"region":[2048,0,1920,1080]});
+        assert!(choices[0].check_window(&window).is_err());
+        assert!(choices[1].check_window(&window).is_ok());
+        assert!(choices[2].check_window(&window).is_ok());
         assert!(choices[2].check_window(&json!({})).is_err());
     }
     #[test]

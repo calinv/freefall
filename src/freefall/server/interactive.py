@@ -158,7 +158,13 @@ class BrowserNavigation:
             raise ValueError("invalid search text")
         return cls(url, remaining, query)
 
-    def address_command(self, count: int) -> str | None:
+    reason = "navigation"
+
+    @property
+    def minimum_actions(self) -> int:
+        return 5 if self.query else 3
+
+    def prepared(self, count: int) -> str | None:
         # count advances only after acknowledgement and before a fresh-frame check.
         if count == 0:
             return "press ctrl+l"
@@ -170,7 +176,7 @@ class BrowserNavigation:
 
     def permits(self, cmd: Command, count: int) -> bool:
         if count < 3:
-            return cmd.raw == self.address_command(count)
+            return cmd.raw == self.prepared(count)
         if self.remaining and self.query is None:
             return True
         if cmd.verb in {"say", "inspect"}:
@@ -200,6 +206,37 @@ class BrowserNavigation:
             f"Verification only. If you see {goal}, write done with a summary. "
             "Otherwise use say to describe the blocker. No further input is allowed."
         )
+
+
+class PointerOnly:
+    """An explicit move cannot authorize a button press, typing or a second move."""
+
+    reason = "unsupported"
+    minimum_actions = 1
+
+    def prepared(self, count: int) -> None:
+        return None
+
+    def permits(self, cmd: Command, count: int) -> bool:
+        return cmd.verb in {"inspect", "say", "done"} or (count == 0 and cmd.verb == "move")
+
+    def hint(self, count: int) -> str:
+        return "Only inspect or reply now." if count else "Hover only. Use move X Y once, then done. No clicks or keys."
+
+
+InputPolicy = PointerOnly | BrowserNavigation
+
+
+def input_policy(text: str, *, browser: bool) -> InputPolicy | None:
+    """Narrow the allowed inputs only for explicit, constrained requests."""
+    if re.match(
+        r"^(?:mut[ăa]|du|deplaseaz[ăa]|move|hover)\s+(?:(?:doar|the)\s+)?(?:cursor|mouse|pointer)", text.strip(), re.I
+    ):
+        if re.search(
+            r"\b(?:f[ăa]r[ăa] (?:s[ăa] dai )?clic[k]?|without clicking|no click)\b", text, re.I
+        ) or not re.search(r"\b(?:[sș]i|apoi|and|then|click|clic|apas[ăa])\b|[,;]", text, re.I):
+            return PointerOnly()
+    return BrowserNavigation.parse(text) if browser else None
 
 
 def visual_shortcut(text: str):

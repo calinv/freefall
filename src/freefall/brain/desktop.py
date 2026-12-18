@@ -38,12 +38,14 @@ def _key(value: str) -> str:
 
 def _app(identifier: str) -> str:
     name = _key(identifier).removesuffix(".desktop")
-    # These desktop IDs end in a generic role instead of the product name.
-    return {
-        "com.brave.browser": "brave",
-        "com.spotify.client": "spotify",
-        "org.torproject.torbrowser-launcher": "tor browser",
-    }.get(name, name.rsplit(".", 1)[-1])
+    if name == "org.torproject.torbrowser-launcher":
+        return "tor browser"
+    # Reverse-DNS IDs may end in a generic role. Only use the preceding
+    # component for those roles, never as a fallback for arbitrary products.
+    parts = name.rsplit(".", 2)
+    if len(parts) == 3 and parts[0] and parts[1] and parts[-1] in {"client", "browser"}:
+        return parts[1]
+    return parts[-1]
 
 
 def _browser(name: str) -> str | None:

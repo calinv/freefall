@@ -28,7 +28,7 @@ HELP = """Freefall  ·  KDE Plasma 6
   /ajutor  /iesire
 
   Deschide Firefox     ·     Folosește Kate     ·     Închide KCalc
-  Minimizează fereastra Spotify
+  Minimizează fereastra
   Scrie Maria în câmpul Nume     ·     Apasă pe butonul Plus
 
 Prima selecție pornește autorizarea. După confirmare poți da comenzi în aplicație.
