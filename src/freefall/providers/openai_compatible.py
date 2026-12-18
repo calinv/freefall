@@ -3,12 +3,15 @@ server that speaks /v1/chat/completions. OpenRouter subclasses this."""
 
 from __future__ import annotations
 
+import os
+import re
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
 
 from ..commands import model_space
 from ..config import _is_loopback
 from ..redact import redact_provider_text
+from . import _qwen
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
@@ -77,6 +80,16 @@ class OpenAICompatibleProvider:
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
         p = build_payload(self.model, messages, images, max_tokens)
+        if (
+            is_ollama(self.vendor, self.base_url)
+            and re.match(r"qwen3-vl(?:$|[:-])", self.model.lower().rsplit("/", 1)[-1])
+            and os.getenv("FREEFALL_QWEN_TOOLS") != "0"
+        ):
+            for i, message in enumerate(messages):
+                if message.role == "system" and message.single_command:
+                    p["tools"] = [_qwen.TOOL]
+                    p["messages"][i]["content"] = _qwen.INSTRUCTION + message.content
+                    break
         if self.think_off:
             p.update(OLLAMA_THINK_OFF)
         elif self.reasoning_effort:
@@ -94,10 +107,12 @@ class OpenAICompatibleProvider:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
         self.timing = StreamTiming()
+        payload = self.payload(messages, images, max_tokens)
+        reply = _qwen.CommandReply() if payload.get("tools") == [_qwen.TOOL] else None
         async for ev in sse_json(
             f"{self.base_url}/chat/completions",
             headers=self.headers(),
-            payload=self.payload(messages, images, max_tokens),
+            payload=payload,
             timing=self.timing,
             base_url=self.base_url,
             model_spec=self.name,
@@ -106,18 +121,35 @@ class OpenAICompatibleProvider:
                 err = ev["error"]
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
-            for choice in ev.get("choices") or []:
+            choices = ev.get("choices") or []
+            if reply is not None and (
+                not isinstance(choices, list) or len(choices) > 1 or (choices and not isinstance(choices[0], dict))
+            ):
+                reply.invalid = True
+                continue
+            for choice in choices:
+                if choice.get("finish_reason") == "length":
+                    self.timing.truncated = True
+                if reply is not None:
+                    reply.add(choice)
+                    if reply.called or reply.content:
+                        self.timing.mark_token()
+                    continue
                 text = (choice.get("delta") or {}).get("content")
                 if text:
                     self.timing.mark_token()
                     yield text
-                if choice.get("finish_reason") == "length":
-                    self.timing.truncated = True
             usage = ev.get("usage")
             if usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
         self.timing.mark_done()
+        if reply is not None:
+            line = reply.line()
+            if not line:
+                # The brain retries an unreadable turn once, only before dispatch.
+                raise ProviderError("Qwen tool call parsing failed: expected one complete command")
+            yield line + "\n"
 
 
 def is_ollama(vendor: str, base_url: str) -> bool:

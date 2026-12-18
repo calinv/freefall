@@ -16,6 +16,9 @@ class Message:
 
     role: Literal["system", "user", "assistant"]
     content: str
+    # Planner metadata for providers with a command tool. Never inferred
+    # from user text or screen content.
+    single_command: bool = False
 
 
 @dataclass

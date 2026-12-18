@@ -885,3 +885,34 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
     )
+
+
+def test_visual_planning_requests_one_command_including_final_verification():
+    async def turn(t):
+        await t.from_codex.put(
+            {
+                "id": 7,
+                **note(
+                    "item/tool/call",
+                    callId="c",
+                    tool="freefall_commands",
+                    arguments={"lines": ['done "Last tab selected"']},
+                ),
+            }
+        )
+        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+
+    async def consume(p):
+        messages = [Message("system", "Linux visual session", single_command=True), Message("user", "Inspect the tabs")]
+        return [c async for c in p.stream(messages, images=[FRAME])]
+
+    chunks, transport = run_memory(turn, consume)
+    assert chunks == ['done "Last tab selected"\n']
+    params = next(m for m in transport.sent if m.get("method") == "thread/start")["params"]
+    assert params["baseInstructions"].startswith(chatgpt.SINGLE_COMMAND_PREAMBLE)
+    (tool,) = params["dynamicTools"]
+    lines = tool["inputSchema"]["properties"]["lines"]
+    assert lines["minItems"] == lines["maxItems"] == 1
+    assert "Mac" not in tool["description"]
+    assert "done" in tool["description"] and "say" in tool["description"]
+    assert chatgpt.TOOL_SPEC["inputSchema"]["properties"]["lines"]["maxItems"] == chatgpt.MAX_LINES_PER_CALL

@@ -41,6 +41,7 @@ import json
 import os
 import re
 import subprocess
+from copy import deepcopy
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -77,6 +78,23 @@ TOOL_SPEC: dict[str, Any] = {
         "additionalProperties": False,
     },
 }
+
+# Separate schema for one-action visual sessions. The default Codex tool
+# also serves planners that emit several lines for one screenshot.
+SINGLE_COMMAND_TOOL = deepcopy(TOOL_SPEC)
+SINGLE_COMMAND_TOOL["description"] = (
+    "Send exactly one Freefall command for the current screenshot. "
+    'Use this tool even to finish with done "summary" or ask with say "question".'
+)
+SINGLE_COMMAND_TOOL["inputSchema"]["properties"]["lines"].update(
+    maxItems=1, description="One command string, using the grammar in your instructions."
+)
+SINGLE_COMMAND_PREAMBLE = (
+    f"Call {TOOL_NAME} exactly once with one command, then end this turn. "
+    "Send the command as the sole string in the lines array. "
+    'When finished, send done "summary" through the same tool. '
+    "Do not send progress updates, commentary or other tools.\n\n"
+)
 
 TOOL_PREAMBLE = (
     "You are running inside Freefall through the Codex CLI. You have exactly one tool, "
@@ -723,6 +741,10 @@ def split_lines(raw: Any) -> list[str]:
     return out[:MAX_LINES_PER_CALL]
 
 
+def _single_command(messages: Sequence[Message]) -> bool:
+    return any(m.role == "system" and m.single_command for m in messages)
+
+
 def build_input(messages: Sequence[Message], images: Sequence[Frame]) -> tuple[str, list[dict]]:
     """(instructions, turn input). Images go inline as data URLs, never to disk."""
     system = "\n\n".join(m.content for m in messages if m.role == "system" and m.content)
@@ -735,7 +757,8 @@ def build_input(messages: Sequence[Message], images: Sequence[Frame]) -> tuple[s
     items.append(
         {"type": "text", "text": text or "Look at the screen and choose the next commands.", "text_elements": []}
     )
-    return TOOL_PREAMBLE + system, items
+    preamble = SINGLE_COMMAND_PREAMBLE if _single_command(messages) else TOOL_PREAMBLE
+    return preamble + system, items
 
 
 class ChatGPTProvider:
@@ -788,13 +811,13 @@ class ChatGPTProvider:
         failure here changes nothing: the first request reports it as before."""
         await self._client()
 
-    def _thread_params(self, instructions: str) -> dict:
+    def _thread_params(self, instructions: str, *, single_command: bool = False) -> dict:
         p: dict[str, Any] = {
             "baseInstructions": instructions,
             "sandbox": "read-only",
             "approvalPolicy": "never",
             "ephemeral": True,
-            "dynamicTools": [TOOL_SPEC],
+            "dynamicTools": [SINGLE_COMMAND_TOOL if single_command else TOOL_SPEC],
             "config": {"web_search": "disabled"},
             "serviceName": "freefall",
         }
@@ -815,7 +838,9 @@ class ChatGPTProvider:
         self.timing = StreamTiming()
         client = await self._client()
         instructions, items = build_input(messages, images)
-        started = await client.request("thread/start", self._thread_params(instructions))
+        started = await client.request(
+            "thread/start", self._thread_params(instructions, single_command=_single_command(messages))
+        )
         thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
         if not thread_id:
             raise ProviderError("Codex thread/start returned no thread id")
