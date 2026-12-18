@@ -58,7 +58,7 @@ names this flag.
 | Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read; full-screen runs never touch AT-SPI | same |
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
 | Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
-| Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
+| Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Shift+Esc), stops everything at once. Requires the compositor to report the bound keys. |
 
 Background mode needs a working stop monitor: without one (no XInput2, or a
 stop shortcut the compositor did not bind) only dry-run and guide run.
@@ -81,6 +81,321 @@ formats") stops capture at once instead of after the 5 seconds.
 AT-SPI application name; two running instances are refused (use `pid:N`).
 The client sends `platform: "linux"` in session.create (the core derives it
 from the client name).
+
+### Freefall Desktop on KDE Plasma 6
+
+Run `clients/linux/scripts/desktop.sh` from the checkout. The launcher
+builds the Rust GUI with PipeWire support on first use and after Rust
+source changes. It uses the same Linux backends and Python environment
+as the console below. The GUI uses eframe for Wayland and X11 and
+jpeg-decoder to display the frames already sent to the brain.
+
+1. Choose Qwen3-VL 8B (default), Qwen3-VL 30B or Codex via ChatGPT.
+   The local options require the corresponding Ollama tag
+   `qwen3-vl:8b-instruct` or `qwen3-vl:30b-a3b-instruct`.
+   **Codex sends screenshots and task content to OpenAI.** It uses the
+   existing `chatgpt:` provider and a trusted CLI signed in with
+   `codex login`. Set `FREEFALL_CODEX_BIN` to an absolute path for a
+   custom installation. The launcher also recognizes a private local
+   installation at `.scratch/desktop-codex/codex`.
+   Visual requests with Ollama Qwen3-VL use the single-command
+   `freefall_command` tool by default. Launch with
+   `FREEFALL_QWEN_TOOLS=0 clients/linux/scripts/desktop.sh` for text comparison.
+2. Under **Zona partajată**, choose one monitor by name and resolution
+   (default) or **Toate monitoarele** for the combined desktop.
+   **Acțiuni per cerere** sets the maximum number of physical actions
+   for each request (1 to 12, default 6). Choose it before authorization.
+   Click **Activează controlul** to start without pinning a window,
+   or choose a window from the list. Enter `CONTROL` and review the
+   recipients when asked. On Wayland, approve remote control and the
+   emergency shortcut in KDE. KDE can grant access to all outputs in
+   one dialog. For a single monitor, Freefall requests separate streams
+   and reads only the one matching the selected logical position and
+   size. It refuses a combined or ambiguous source before opening
+   PipeWire. **Toate monitoarele** requests a combined desktop. X11 captures
+   the selected area directly. **Everything in the shared area can be
+   seen, including notifications. Mouse and keyboard input is global.**
+   Keep the target window visible and centred in that area. You can
+   switch windows during the session. Use **Stop** before changing the
+   shared area, command log setting or action limit.
+3. Type a request or press **Voce**, speak and stop recording. Review
+   the local Whisper transcript before pressing **Trimite**. Voice
+   uses `parec` and the console's local Whisper installation. Each
+   recording is capped at 60 seconds. Audio stays on the computer.
+4. **Debug** shows the JPEG associated with each proposed action,
+   including its pixel coordinates, source and outcome. Select a row
+   to review it or use **Urmărește** to follow the newest action.
+   **Pas cu pas** asks before each input. **Auto** skips the image
+   history for new commands. All three keep the safety checks and the
+   chosen action limit. Approval prompts can display the actual text.
+   **Arată textul scris** also shows future typed text in history.
+   Screenshots can contain sensitive text regardless of that setting.
+5. Freefall minimizes during a request to avoid capturing its own
+   window. To watch live on a second monitor, move it there and enable
+   **Ține interfața vizibilă**. **Pauză** requests confirmation at the
+   next input. Manual input on X11 can interrupt the request first.
+   Use **Stop** to end sharing and clear the in-memory history before
+   changing models. For an emergency stop, use the registered Wayland
+   shortcut or press Esc twice on X11.
+
+With **Prim-plan activ**, Freefall chooses the top visible application
+in the shared area for each request, excluding its own window. Each task
+keeps that window for the duration of its inputs. To pin one, click its
+row. **Folosește prim-planul** returns to automatic selection.
+
+Try `Deschide browserul`, `Treci la Spotify` or `Schimbă fereastra` as
+separate commands. The local brain receives application identifiers in
+stacking order and the selected index. It resolves a browser request
+using the selected browser first, then an open window of the default
+browser, then another open browser. Minimized windows are eligible.
+If none is open, it asks the client to launch the system HTTPS handler.
+The client checks the window identity and shared area before switching.
+The list of identifiers stays local. A visual request can still send
+the shared screen to the chosen provider.
+
+To keep a local debug log, enable **Jurnal comenzi** under **Istoric**
+before authorizing. This option is off by default. It applies to all
+modes until Stop. The file is `$XDG_STATE_HOME/freefall/commands.jsonl`,
+normally `~/.local/state/freefall/commands.jsonl`. A `visual.resolve`
+record includes the original request and the local routing decision.
+For visual tasks a second record includes the text received by the
+brain after shortcut translation, the task ID and the action limit.
+The file is readable only by the owner and rotates at 1 MiB with one
+backup. Stop clears the on-screen history and leaves the log on disk.
+The log excludes screenshots and audio. Filtering of sensitive text is
+best effort. Keep logging off when working with private data.
+
+For a sequence of tabs in a web app, choose a limit that covers the
+requested clicks, including any navigation. The brain plans one action
+at a time and waits for a new screenshot after each. A model reply
+without a usable command uses a planning turn but no physical action.
+The default visual turn budget allows up to three turns per action and
+three for the final review, with a minimum budget of ten turns.
+If the first reply fails parsing before dispatch, the brain allows
+one format correction within that budget. Three consecutive turns
+without progress then stop the request and leave the session ready.
+An explicit `max_turns` setting and the task time limit still apply.
+
+For a pointer-only test, try `Mută cursorul pe butonul Play fără click`.
+The desktop checks the selected window and pointer target before motion
+and again before pressing a button or scrolling. Where KWin exposes the
+cursor position, a landing error above 1.5 logical pixels on either axis
+cancels the input. If the cursor starts on a different monitor, visible
+motion begins at the edge of the shared area. Without a cursor reading
+the pointer moves directly to the target. During a drag, interruption requests
+a return to the start and a button release.
+
+Select a mouse action in **Istoric** to replay the trajectory in the
+preview. The green line shows the positions sent to the input backend,
+green points are observations from KDE, and red marks the final target.
+Replaying the preview posts no input. Debug and step modes also print
+the frame, target, measured positions and input outcome to the terminal.
+After repeated duplicate proposals the final retry only checks the visual
+outcome. It cannot issue another click.
+
+For a standalone `pause spotify` or `Pune pauză la Spotify`, the brain
+checks the area around the proposed click for a bright circular Pause
+button with dark bars. It submits the centre through the normal safety
+checks. It looks for a Play triangle at the same position in a fresh
+frame and never retries the toggle. This confirms a visual change only.
+Small, ambiguous or differently styled controls may be refused. A single
+monitor gives small buttons more pixels in the shared frame.
+
+`Minimizează fereastra Spotify` and `Minimizează fereastra` use KWin to
+minimize a named or selected window and check its state. This works
+without locating a title bar button. A subsequent command inside that
+window restores it to the foreground.
+
+The GUI retains at most 48 steps and 32 JPEGs (48 MiB) in memory.
+An evicted frame appears as unavailable. A successful input report
+means the client posted the event. Check the subsequent frame to verify
+its effect. KWin handles window management. Application interaction
+uses the visual planner and ordinary keyboard and pointer events.
+
+#### Optional Hermes planner
+
+Run `scripts/install-hermes.sh` from the checkout with `uv`, `unzip`,
+`sha256sum` and `curl` available. The installer uses the upstream Hermes
+lockfile and a separate Python 3.14 environment in `.scratch/hermes-venv`.
+The planner requires `qwen3-vl:30b-a3b-instruct` on Ollama at
+`127.0.0.1:11434` even if you select a different visual model.
+
+Before starting control, check **Planificator local Hermes** in the
+history panel. Brain sends the request text and physical action limit
+to the temporary local planner via MCP over stdio. The selected visual
+model receives the original request, current milestone and screen.
+The checklist reflects the visual model's assessment of each outcome.
+All milestones share the original action limit. Stop sharing to change
+the planner. The checkbox resets when the session ends.
+
+Direct shortcuts, local window selection, constrained browser navigation,
+hover-only and pause-only requests keep their existing execution paths.
+Other visual requests use one plan of up to eight milestones. If planning
+fails, Freefall stops the request before posting input. It never grants
+Hermes access to the general Freefall MCP server.
+
+See the [implementation and evaluation plan](../docs/plan-freefall-hermes.md).
+
+### Visual control from the KDE Plasma 6 console
+
+Start from the repository root with Freefall installed in `.venv`, the system
+packages for AT-SPI, D-Bus, Python GI and PipeWire available, and Ollama
+serving the selected local model. The console uses system Python
+(`python3-dbus` and `python3-gi`) to talk to the desktop.
+
+```bash
+cargo build --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire
+clients/linux/scripts/console.sh
+```
+
+The console shows windows on the current KDE virtual desktop and activity.
+Enter a number or type `Deschide KCalc`. For an installed application
+Freefall uses the desktop launcher or activates its existing window. If
+multiple windows match, use `/ferestre` and `/alege 2` to choose one.
+The desktop helper uses temporary KWin scripts for window management.
+The visual agent works from screenshots and sends mouse and keyboard events
+independently of the application's accessibility support.
+
+**Visual mode shares the entire chosen monitor and uses global input.**
+Keep the target visible on that monitor, close sensitive content and use
+test data. Selecting a window brings it to the foreground before a request.
+It does not confine input to that window. Keyboard input can reach any
+focused window, including on another monitor.
+
+Selecting the first window starts a local brain with an owner proof. Enter
+`CONTROL` at the terminal prompt to enable Drive. On Wayland, approve
+the system's screen and remote input dialogs and bind the stop shortcut.
+Wait for `Partajare activă` and the selected app's prompt before entering
+an action. Cancelling leaves the console at the window picker.
+On X11 the client uses display 1 and Esc twice stops it. The stream stays
+open between requests and application switches. Capture for the planner
+runs during requests. A separate safety prompt may ask you to type `DA`
+for a specific action. Enter or timeout declines it.
+
+On Wayland, the console and voice scripts install a hidden desktop entry at
+`$XDG_DATA_HOME/applications/ai.freefall.app.desktop` (by default under
+`~/.local/share`) before launching Drive or Background from a checkout.
+This identifies Freefall to the portal. Existing entries and a custom
+`FREEFALL_APP_ID` take precedence. In Plasma, Meta+Esc opens System Monitor.
+Freefall proposes **Meta+Shift+Esc**. If the dialog flags a conflict, choose
+a free combination before accepting. If Plasma saved an empty binding,
+assign **Stop Freefall** under System Settings → Keyboard → Shortcuts →
+Freefall and retry. The client prints the combination reported by the portal.
+
+For example, enter each line separately.
+
+```text
+Deschide KCalc
+Dă click pe butonul 7 din calculator.
+Apasă tasta 8.
+Deschide Kate
+Apasă Ctrl+N
+Scrie „test freefall”
+Folosește KCalc
+Închide KCalc
+```
+
+Explicit key presses, shortcuts and quoted typing use Freefall's instant
+commands and safety gate. In a recognized browser, `Deschide un tab nou`
+uses Ctrl+T. For a literal HTTP(S) destination, such as `Navighează la
+google.com și pe urmă caută comparație între Tesla și BYD`, the client
+reports a browser for that request only. Freefall uses Ctrl+L, types the
+address, and presses Enter. Each input goes through the safety gate and
+requires an acknowledgement and a fresh frame. A simple search continuation
+allows the exact query and Enter, with no clicks or tab shortcuts. The
+planner can ask for help if a dialog blocks the search field. Navigation
+needs three actions and a search needs five in total.
+
+The visual planner sees a new
+frame after each input and can send one action per turn. The console logs
+the action count and frame number. Three consecutive turns without progress
+stop the request and leave the session open. A successful input report only
+indicates the desktop accepted the event. The model can misidentify a control
+or its effect.
+
+| Console input | Effect |
+|---|---|
+| `/voce`, `/text` | Switch input modes while keeping the session. In voice mode press Enter to record, Enter to finish, then review the transcript. |
+| `/aplicatii`, `/ferestre` | List launchable applications or refresh the numbered window list. |
+| `/alege 2`, `Folosește Kate` | Choose an existing window. |
+| `Închide fereastra` | Request a normal close. The application can still ask you to save. |
+| `/stop`, `/workspace` | End sharing, or reset sharing and select the currently active virtual desktop. |
+| `/iesire` | Exit the console and stop its local brain. |
+
+The default model is `qwen3-vl:8b-instruct`. Use `--model qwen3-vl:30b-a3b-instruct`
+to try the larger local model. `--input voice` starts in voice mode.
+`--max-actions` accepts 1 through 12, default 6 in visual mode.
+
+Use `clients/linux/scripts/console.sh --private` to control a single
+accessible window via AT-SPI in the background. It defaults to one action
+per request. On Wayland pick the same window in the system dialog. The
+portal does not report its owning process. A change of target in private
+mode requires a new stream.
+
+### Type or speak to Freefall in a Linux session
+
+The following lower-level wrapper also supports an isolated Firefox demo
+and exact text checks in private mode.
+
+Run these commands from the repository root with the Python package installed
+in `.venv` and Ollama serving the local model. Rebuild the client and start
+the matching brain. Older brains cannot enforce the requested checks.
+
+```bash
+cargo build --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire
+.venv/bin/freefall serve --host 127.0.0.1 --port 28769 \
+  --provider ollama:qwen3-vl:8b-instruct --decider local --stt-language ro --only-named-hosted
+```
+
+In another terminal, try a real interaction with the bundled local page.
+The demo needs Firefox, X11 or XWayland, D-Bus and AT-SPI. It creates a
+temporary Firefox profile and closes that instance when you exit.
+
+```bash
+clients/linux/scripts/voice.sh --demo --port 28769 --max-actions 3
+```
+
+Accept sharing in the terminal. Type a request, or press Enter to start
+recording and Enter again to stop. Review the Romanian transcript before
+sending it. Enter accepts it, a replacement line corrects it, and `-`
+discards it. The selected app remains shared between requests. Ctrl+C
+ends the session. Use the stop shortcut shown by the client during an action.
+
+Try this on a fresh demo, starting at zero.
+
+> Apasă pe butonul Plus și verifică «Valoare 1», apoi apasă pe butonul Minus și verifică «Valoare 0», apoi scrie Maria în câmpul Nume și verifică «Maria».
+
+For a single request or a batch, supply `--text` or `--audio` once per
+request. Each line gets its own action budget. A stopped request halts the
+batch. Use `--expect` with a single request to specify a literal check.
+
+```bash
+clients/linux/scripts/voice.sh --demo --port 28769 --text 'Apasă Plus' --expect 'Valoare 1'
+```
+
+For an existing test application replace `--demo` with `--app pid:1234`
+using its actual PID. This permits **real actions** within the shared app.
+Use a test profile and test data. Without either option the wrapper uses
+dry-run. The agent can press accessible controls and insert text into
+editable fields. It cannot launch another application or send global keys
+in this mode. Accessibility support varies by app and page.
+
+The default limit is one action per request. Set `--max-actions` from 1 to 12.
+A plain action acknowledgement does not verify a test outcome. For checks,
+Freefall compares exact, case-sensitive text against the target's updated
+accessibility data after an action. Say “verifică dacă apare Valoare 1” or
+write `verifică «Valoare 1»`. Quote punctuation. End the test with the final
+check. At most one check passes per action. For strict step-by-step tests
+set the action limit to the number of checks. A larger limit allows
+intermediate actions before a match. Matching proves presence within the
+shared app, without identifying a particular DOM node or proving causality.
+
+Typed requests need only Python 3 and the compiled client. For local speech,
+the wrapper looks for Python in `.scratch/voice` with `numpy` and
+`faster-whisper`, and the cached Whisper `small` model in `.scratch/hf`.
+Recording uses `parec` and audio files use `ffmpeg`.
+
+### Linux test coverage
 
 What has run where:
 

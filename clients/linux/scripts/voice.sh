@@ -2,7 +2,9 @@
 # Local launcher for the Freefall checkout. Start the brain first on port 28765.
 set -eu
 cd "$(dirname "$0")/../../.."
-voice=(.scratch/voice/bin/python clients/linux/scripts/voice.py --port 28765)
+python=.scratch/voice/bin/python
+[[ -x "$python" ]] || python=python3
+voice=("$python" clients/linux/scripts/voice.py --port 28765)
 case "${1:-}" in
   --demo)
     # Keep the demo browser and the client on a dedicated accessibility bus.
@@ -15,15 +17,26 @@ case "${1:-}" in
     sleep .5
     shift
     profile=$(mktemp -d)
+    pid=
+    cleanup_demo() {
+      if [[ -n "$pid" ]] && jobs -pr | grep -Fxq -- "$pid"; then
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+      fi
+      rm -rf -- "${profile:?}"
+    }
+    trap cleanup_demo EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     echo "Firefox de test · profil temporar $profile"
     GDK_BACKEND=x11 MOZ_ENABLE_WAYLAND=0 MOZ_ACCESSIBILITY_ATSPI=1 \
       firefox --no-remote --new-instance --profile "$profile" \
       "file://$PWD/clients/linux/scripts/voice-demo.html" </dev/null >"$profile/firefox.log" 2>&1 &
     pid=$!
     sleep 4
-    kill -0 "$pid" || { echo "Firefox nu a pornit. Vezi $profile/firefox.log"; exit 1; }
+    kill -0 "$pid" || { echo "Firefox nu a pornit."; exit 1; }
     echo 'Exemple: „Apasă pe butonul Plus”, „Apasă pe butonul Minus”, „Scrie Maria în câmpul Nume”.'
-    exec "${voice[@]}" --x11 --app "pid:$pid" "$@"
+    "${voice[@]}" "$@" --x11 --app "pid:$pid"
     ;;
   *) exec "${voice[@]}" "$@" ;;
 esac

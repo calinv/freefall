@@ -1,0 +1,624 @@
+use crate::{
+    platform::bridge,
+    pointer,
+    screens::{Region, Selection},
+    timeline::{Step, typed},
+};
+use eframe::egui;
+use freefall_client_core::{
+    Client,
+    consent::{self, Gate},
+    owner,
+    plan::PlannedEvent,
+    protocol::{Envelope, Mode, VisualResolve, VisualResolved},
+    runner::{self, Args},
+    safety::{Decision, EVENT_TAG, InputArbiter, KillSwitch, UserEventKind},
+    session::UserMonitor,
+    transport::WsTransport,
+};
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    net::{TcpListener, TcpStream},
+    process::{Child, Command, Stdio},
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const MODELS: [(&str, &str); 3] = [
+    ("Qwen3-VL 8B", "ollama:qwen3-vl:8b-instruct"),
+    ("Qwen3-VL 30B", "ollama:qwen3-vl:30b-a3b-instruct"),
+    ("Codex · ChatGPT", "chatgpt:"),
+];
+
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum RunMode {
+    Auto,
+    #[default]
+    Debug,
+    Step,
+}
+
+pub enum Request {
+    Resolve(VisualResolve, Sender<Result<VisualResolved, String>>),
+    Visual(Task),
+    Switch(Value),
+}
+
+#[derive(Default)]
+pub struct Task {
+    pub window: Value,
+    pub text: String,
+    pub mode: RunMode,
+    pub reveal: bool,
+    pub hide: bool,
+}
+#[derive(PartialEq)]
+pub enum Kind {
+    Control,
+    Consent,
+    Action,
+}
+pub struct Question {
+    pub kind: Kind,
+    pub prompt: String,
+    pub reply: Sender<bool>,
+    pub until: Instant,
+}
+#[derive(serde::Deserialize)]
+pub struct Plan {
+    pub steps: Vec<String>,
+    pub completed: usize,
+}
+
+fn visual_event(raw: &str) -> Option<Event> {
+    let event: Envelope = serde_json::from_str(raw).ok()?;
+    if event.kind == "visual.plan" {
+        let plan: Plan = serde_json::from_value(event.data).ok()?;
+        if plan.steps.len() > 8
+            || plan.completed > plan.steps.len()
+            || plan
+                .steps
+                .iter()
+                .any(|s| s.trim().is_empty() || s.chars().count() > 200 || s.chars().any(char::is_control))
+        {
+            return None;
+        }
+        Some(Event::Plan(plan))
+    } else {
+        Step::from_event(event).map(Event::Trace)
+    }
+}
+
+pub enum Event {
+    Plan(Plan),
+    Ask(Question),
+    Ready(bool),
+    Switched(Value),
+    Frame(u32, Vec<u8>),
+    Trace(Step),
+    Detail(String, String),
+    Result(String, bool),
+    Blocked(String),
+    Motion(String, pointer::Sample),
+    Status(String),
+    End(Result<(), String>),
+}
+#[derive(Clone)]
+struct Output {
+    ctx: egui::Context,
+    tx: Sender<Event>,
+}
+impl Output {
+    fn emit(&self, event: Event) {
+        let _ = self.tx.send(event);
+        self.ctx.request_repaint();
+    }
+    fn foreground(&self) {
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        let _ = bridge(json!({"op":"frontend","pid":std::process::id()}));
+        self.ctx.request_repaint();
+    }
+}
+#[derive(Default)]
+struct Control {
+    stop: AtomicBool,
+    pause: AtomicBool,
+    brain: Mutex<Option<Child>>,
+    hermes: bool,
+}
+impl Control {
+    fn stopped(&self) -> bool {
+        self.stop.load(SeqCst)
+    }
+    fn shutdown(&self) {
+        self.stop.store(true, SeqCst);
+        if let Some(mut child) = self.brain.lock().unwrap().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    fn launch(&self, args: &Args, token: &str, provider: &str, port: u16, log_commands: bool) -> Result<(), String> {
+        let mut slot = self.brain.lock().unwrap();
+        if self.stopped() {
+            return Err("Sesiune anulată".into());
+        }
+        let mut cmd = Command::new(".venv/bin/freefall");
+        cmd.args([
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--provider",
+            provider,
+            "--decider",
+            "local",
+            "--stt",
+            "off",
+            "--stt-language",
+            "ro",
+            "--only-named-hosted",
+        ])
+        .env("FREEFALL_OWNER_TOKEN", token)
+        .env("FREEFALL_OWNER_BRAIN", &args.brain)
+        .env("FREEFALL_DESKTOP_TRACE", "1")
+        .env("FREEFALL_HERMES", if self.hermes { "1" } else { "0" })
+        .env("FREEFALL_DESKTOP_COMMAND_LOG", if log_commands { "1" } else { "0" })
+        .stdin(Stdio::null());
+        *slot = Some(
+            cmd.spawn()
+                .map_err(|e| format!("Nu pot porni .venv/bin/freefall · {e}"))?,
+        );
+        drop(slot);
+        for _ in 0..150 {
+            if self.stopped()
+                || self
+                    .brain
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .is_none_or(|p| !matches!(p.try_wait(), Ok(None)))
+            {
+                break;
+            }
+            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Err("Brain nu a pornit. Verifică mesajele din terminal.".into())
+    }
+}
+fn request_status(line: String) -> Option<Event> {
+    let error = line.starts_with("log: brain error");
+    if (error || line.contains(" ok=false "))
+        && !line.starts_with("say: ")
+        && line.contains("interactive action limit reached")
+    {
+        Some(Event::Blocked(
+            "Limita de acțiuni a fost atinsă. Verifică rezultatul și cere doar pașii rămași.".into(),
+        ))
+    } else if line.starts_with("log: brain error max_turns") {
+        Some(Event::Blocked(
+            "Am atins limita de planificare. Verifică rezultatul și cere doar pașii rămași.".into(),
+        ))
+    } else if error && line.contains("no progress") && line.contains("rejected command") {
+        Some(Event::Blocked(
+            "Modelul a propus comenzi invalide. Sesiunea rămâne activă. Poți reformula cererea.".into(),
+        ))
+    } else if error && line.contains("no progress") && !line.contains("duplicate action blocked") {
+        Some(Event::Blocked(
+            "Comanda s-a oprit fără progres. Sesiunea rămâne activă. Verifică rezultatul înainte să continui.".into(),
+        ))
+    } else if error || line.starts_with("say: ") {
+        Some(Event::Status(line))
+    } else {
+        None
+    }
+}
+
+pub struct Session {
+    pub rx: Receiver<Event>,
+    pub tasks: Sender<Request>,
+    control: Arc<Control>,
+}
+impl Session {
+    pub fn start(
+        ctx: egui::Context,
+        provider: &'static str,
+        selection: Selection,
+        desktop: String,
+        limit: u8,
+        log_commands: bool,
+        hermes: bool,
+    ) -> Self {
+        let (tasks, requests) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let control = Arc::new(Control {
+            hermes,
+            ..Control::default()
+        });
+        let ctl = control.clone();
+        thread::spawn(move || {
+            let out = Output { ctx, tx };
+            let worker = Worker {
+                out: out.clone(),
+                ctl: ctl.clone(),
+                monitor: Rc::new(RefCell::new(Box::new(Vec::new))),
+                selection,
+                desktop,
+                window_region: Rc::default(),
+                task: Rc::default(),
+            };
+            let result = worker.run(provider, requests, limit, log_commands);
+            let stop = ctl.stopped();
+            ctl.shutdown();
+            if worker.task.borrow().hide {
+                out.foreground()
+            }
+            out.emit(Event::End(if stop { Ok(()) } else { result }));
+        });
+        Self { rx, tasks, control }
+    }
+    pub fn pause(&self) {
+        self.control.pause.store(true, SeqCst)
+    }
+    pub fn stop(&self) {
+        self.control.stop.store(true, SeqCst)
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.control.shutdown()
+    }
+}
+
+// All session callbacks run on one worker. While awaiting a UI response keep
+// draining the OS stop monitor, but never treat a dialog click as agent input.
+#[derive(Clone)]
+struct Worker {
+    out: Output,
+    ctl: Arc<Control>,
+    monitor: Rc<RefCell<UserMonitor>>,
+    task: Rc<RefCell<Task>>,
+    selection: Selection,
+    desktop: String,
+    window_region: Rc<RefCell<Option<Region>>>,
+}
+impl Worker {
+    fn ask(&self, kind: Kind, prompt: &str) -> bool {
+        if self.ctl.stopped() {
+            return false;
+        }
+        let action = kind == Kind::Action;
+        if action {
+            self.out.foreground()
+        }
+        let (reply, rx) = mpsc::channel();
+        // A dispatched command has a 30 s acknowledgement window. Leave
+        // time for restoring the target and checking the pointer position.
+        let until = Instant::now() + Duration::from_secs(if action { 20 } else { 120 });
+        self.out.emit(Event::Ask(Question {
+            kind,
+            prompt: prompt.to_owned(),
+            reply,
+            until,
+        }));
+        let mut kill = KillSwitch::new();
+        while Instant::now() < until && !self.ctl.stopped() {
+            for e in self.monitor.borrow_mut()() {
+                if e.tag != EVENT_TAG
+                    && matches!(e.kind, UserEventKind::KeyDown { escape: true })
+                    && kill.on_escape(e.t)
+                {
+                    self.ctl.stop.store(true, SeqCst);
+                    return false;
+                }
+            }
+            match rx.recv_timeout(Duration::from_millis(35)) {
+                Ok(true) if !self.ctl.stopped() && Instant::now() < until => {
+                    if action {
+                        let t = self.task.borrow();
+                        if bridge(json!({"op":"focus","window":t.window})).is_err() {
+                            return false;
+                        }
+                        thread::sleep(Duration::from_millis(140));
+                    }
+                    return !self.ctl.stopped();
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    // Check the output *before* raising a named window, then use its
+    // post-activation geometry for all input checks in this request.
+    fn activate(&self, window: &Value, text: &str) -> Result<Value, String> {
+        self.selection.check_layout()?;
+        if window["desktop"] != self.desktop {
+            return Err("Spațiul de lucru s-a schimbat. Oprește partajarea și alege din nou.".into());
+        }
+        let position = bridge(json!({"op":"window_region","window":window,"pid":std::process::id()}))?;
+        self.selection.check_window(&position)?;
+        if self.ctl.stopped() {
+            return Err("Sesiune oprită.".into());
+        }
+        let result = bridge(json!({"op":"focus","window":window,"text":text,"geometry":true}))?;
+        *self.window_region.borrow_mut() = Some(self.selection.check_window(&result)?);
+        Ok(result)
+    }
+
+    fn check(&self, task: &Task, points: Option<&[pointer::Point]>) -> Result<Value, String> {
+        let mut req = json!({"op":"check","window":task.window,"geometry":true});
+        if let Some(p) = points {
+            req["points"] = json!(p);
+        }
+        let reply = bridge(req)?;
+        let region = self.selection.check_window(&reply)?;
+        if Some(region) != *self.window_region.borrow() {
+            return Err("Poziția sau dimensiunile ferestrei s-au schimbat. Reia comanda.".into());
+        }
+        Ok(reply)
+    }
+
+    fn observe(&self, c: &mut Client<WsTransport>) {
+        let w = self.clone();
+        c.visual_frame = Some(Box::new(move |seq, bytes| {
+            if w.task.borrow().mode != RunMode::Auto {
+                w.out.emit(Event::Frame(seq, bytes.to_owned()))
+            }
+        }));
+        let w = self.clone();
+        c.visual_message = Some(Box::new(move |raw| {
+            if let Some(event) = visual_event(raw) {
+                w.out.emit(event)
+            }
+        }));
+        let w = self.clone();
+        let approved = Rc::new(RefCell::new(None));
+        let confirmed = approved.clone();
+        c.visual_confirm = Some(Box::new(move |r| {
+            let yes = w.ask(Kind::Action, &r.summary);
+            if yes {
+                *confirmed.borrow_mut() = r.cmd_id.clone();
+            }
+            yes
+        }));
+        let w = self.clone();
+        c.visual_before = Some(Box::new(move |cmd, events| {
+            let started = Instant::now();
+            let t = w.task.borrow();
+            if let Some(text) = typed(cmd, t.reveal) {
+                w.out.emit(Event::Detail(cmd.cmd_id.clone(), text))
+            }
+            let agreed = approved.borrow_mut().take().as_ref() == Some(&cmd.cmd_id);
+            let pause = w.ctl.pause.swap(false, SeqCst);
+            if (pause || (t.mode == RunMode::Step && !agreed))
+                && !w.ask(Kind::Action, &format!("Permiți această acțiune?   {}", cmd.line))
+            {
+                // The core closes the current action budget on refusal.
+                w.out.emit(Event::Status("Pas refuzat. Poți da o nouă comandă.".into()));
+                return false;
+            }
+            if w.ctl.stopped() {
+                return false;
+            }
+            if !matches!(events.first(), Some(PlannedEvent::MouseMove { .. }))
+                && let Err(e) = w.check(&t, None)
+            {
+                w.out.emit(Event::Blocked(e));
+                return false;
+            }
+            if started.elapsed() >= Duration::from_secs(27) {
+                w.out
+                    .emit(Event::Blocked("Confirmarea a expirat. Acțiunea a fost anulată.".into()));
+                return false;
+            }
+            !w.ctl.stopped()
+        }));
+        let w = self.clone();
+        c.visual_pointer = Some(Box::new(move |cmd, map, events, input, end| {
+            let task = w.task.borrow();
+            let debug = task.mode != RunMode::Auto;
+            if let Some(PlannedEvent::Scroll { dx, dy }) = events.last() {
+                let caption = format!("Orizontal {} · Vertical {} pași", -dx, -dy);
+                w.out.emit(Event::Detail(cmd.cmd_id.clone(), caption));
+            }
+            let mut arbiter = InputArbiter::new();
+            let result = pointer::post(
+                map,
+                events,
+                input,
+                |points| {
+                    let reply = w.check(&task, Some(points))?;
+                    let cursor = serde_json::from_value(reply["cursor"].clone()).map_err(|_| "Poziție invalidă")?;
+                    if debug {
+                        eprintln!(
+                            "desktop · frame #{} · target {points:?} · cursor {cursor:?}",
+                            cmd.frame_seq.or(cmd.seq).unwrap_or_default()
+                        );
+                    }
+                    Ok(cursor)
+                },
+                || {
+                    for event in w.monitor.borrow_mut()() {
+                        if arbiter.observe(event, true) != Decision::Ignore {
+                            w.ctl.stop.store(true, SeqCst);
+                        }
+                    }
+                    !w.ctl.stopped()
+                },
+                |sample| {
+                    if debug {
+                        w.out.emit(Event::Motion(cmd.cmd_id.clone(), sample))
+                    }
+                },
+                end,
+            );
+            if let Err(ref err) = result {
+                w.out.emit(Event::Blocked(err.clone()));
+            }
+            result
+        }));
+        let out = self.out.clone();
+        c.visual_result = Some(Box::new(move |cmd, result| {
+            out.emit(Event::Result(cmd.cmd_id.clone(), result.ok))
+        }));
+    }
+    fn run(&self, provider: &str, requests: Receiver<Request>, limit: u8, log_commands: bool) -> Result<(), String> {
+        let port = TcpListener::bind(("127.0.0.1", 0))
+            .and_then(|l| l.local_addr())
+            .map_err(|e| e.to_string())?
+            .port();
+        let args = Args {
+            brain: format!("ws://127.0.0.1:{port}/v1/session"),
+            mode: Mode::Drive,
+            private: None,
+            text: None,
+            fake: false,
+            seconds: 180,
+            yes: false,
+        };
+        let token = owner::random_hex()?;
+        let mut first = true;
+        runner::run_visual_ui(
+            freefall_linux::CLIENT_NAME,
+            &args,
+            limit,
+            token.clone(),
+            |_| self.ask(Kind::Control, "").then(|| "CONTROL".into()),
+            || {
+                bridge(json!({"op":"setup"}))?;
+                let w = self.clone();
+                let gate = Gate::new(
+                    consent::default_path(),
+                    false,
+                    Box::new(move |q| Some(if w.ask(Kind::Consent, q) { "yes" } else { "no" }.into())),
+                );
+                let single = self.selection.check_layout()?;
+                let region = self.selection.region();
+                let source = freefall_linux::portal::DesktopSelection {
+                    region,
+                    separate_outputs: !single && !self.selection.all,
+                };
+                let (b, mut hooks) = freefall_linux::desktop_session(&args, gate, source)?;
+                if b.capture.display_bounds(1) != Some(region) {
+                    return Err("Sursa partajată nu corespunde selecției.".into());
+                }
+                self.selection.check_layout()?;
+                eprintln!("desktop · {}", self.selection.label());
+                *self.monitor.borrow_mut() = hooks.user_events;
+                let w = self.clone();
+                hooks.user_events = Box::new(move || {
+                    if w.ctl.stopped() {
+                        freefall_linux::monitor::stop_events(0.).to_vec()
+                    } else {
+                        w.monitor.borrow_mut()()
+                    }
+                });
+                self.ctl.launch(&args, &token, provider, port, log_commands)?;
+                Ok((b, hooks))
+            },
+            |line| {
+                if let Some(event) = request_status(line) {
+                    self.out.emit(event)
+                }
+            },
+            |c, failed| {
+                if first {
+                    self.observe(c);
+                    first = false
+                } else {
+                    self.out.foreground()
+                }
+                *self.task.borrow_mut() = Task::default();
+                self.ctl.pause.store(false, SeqCst);
+                self.out.emit(Event::Ready(failed));
+                loop {
+                    c.poll_user()?;
+                    if c.stopped() || self.ctl.stopped() {
+                        return Ok(None);
+                    }
+                    match requests.try_recv() {
+                        Ok(Request::Resolve(query, reply)) => {
+                            let _ = reply.send(c.resolve_visual(&query));
+                        }
+                        Ok(Request::Switch(window)) => {
+                            match self.activate(&window, "") {
+                                Ok(_) => self.out.emit(Event::Switched(window)),
+                                Err(e) => {
+                                    self.out.emit(Event::Status(e));
+                                    self.out.emit(Event::Ready(true));
+                                }
+                            }
+                            continue;
+                        }
+                        Ok(Request::Visual(t)) => {
+                            let result = match self.activate(&t.window, &t.text) {
+                                Ok(value) => value,
+                                Err(e) => {
+                                    self.out.foreground();
+                                    self.out.emit(Event::Status(e));
+                                    self.out.emit(Event::Ready(true));
+                                    continue;
+                                }
+                            };
+                            *self.task.borrow_mut() = t;
+                            thread::sleep(Duration::from_millis(175));
+                            if result["browser"] == true {
+                                c.mark_next_visual_browser()
+                            }
+                            return Ok(Some(result["text"].as_str().ok_or("Comandă invalidă")?.to_owned()));
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => return Ok(None),
+                        _ => {
+                            c.pump(Duration::from_millis(70))?;
+                        }
+                    }
+                }
+            },
+        )
+    }
+}
+
+#[test]
+fn exhausted_budgets_block_success_messages() {
+    for line in [
+        "log: brain error max_turns: Stopped after 7 turns without finishing",
+        "log: brain error stopped: Task stopped: no progress for 3 visual turns (rejected command)",
+        "log: brain error stopped: Task stopped: no progress for 3 visual turns (non-command reply)",
+        "log: brain error error: interactive action limit reached",
+        "cmd_1 ok=false interactive action limit reached; do not retry",
+    ] {
+        assert!(matches!(request_status(line.into()), Some(Event::Blocked(_))));
+    }
+    assert!(matches!(
+        request_status("say: interactive action limit reached".into()),
+        Some(Event::Status(_))
+    ));
+}
+
+#[test]
+fn plan_progress_requires_valid_counts_and_steps() {
+    let parse = |steps: Vec<&str>, completed: i32| {
+        visual_event(&json!({"type":"visual.plan","data":{"steps":steps,"completed":completed}}).to_string())
+    };
+    assert!(matches!(parse(vec![], 0), Some(Event::Plan(p)) if p.steps.is_empty()));
+    assert!(matches!(parse(vec!["A", "B"], 1), Some(Event::Plan(p)) if p.completed == 1));
+    assert!(parse(vec!["A"; 8], 8).is_some());
+    assert!(parse(vec!["A"; 9], 0).is_none());
+    assert!(parse(vec!["A"], -1).is_none());
+    assert!(parse(vec!["A"], 2).is_none());
+    assert!(parse(vec![" "], 0).is_none());
+    assert!(parse(vec![&"x".repeat(201)], 0).is_none());
+    assert!(parse(vec!["a\nb"], 0).is_none());
+}

@@ -1,0 +1,19 @@
+[package]
+name = "freefall-desktop"
+description = "Freefall Linux visual desktop client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+pipewire = ["freefall-linux/pipewire"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+freefall-client-core.workspace = true
+freefall-linux = { path = "../linux" }
+serde.workspace = true
+serde_json.workspace = true
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+jpeg-decoder = { version = "=0.3.2", default-features = false }
