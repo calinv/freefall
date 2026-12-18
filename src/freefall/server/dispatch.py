@@ -448,6 +448,10 @@ class SessionBrain(Brain):
     def visual_count(self):
         return self.execution.actions if self.execution else 0
 
+    @property
+    def _policy_count(self):
+        return self.execution.step_actions if self.execution else 0
+
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
         another app is in front, or before the first report."""
@@ -569,7 +573,7 @@ class SessionBrain(Brain):
                 allowed = {"say", "done"}
             # Never run the tail of a plan against the pre-action table. Even
             # "done" in that tail assumes the discarded actions took place.
-            outside_policy = self.policy and not self.policy.permits(cmd, self.visual_count)
+            outside_policy = self.policy and not self.policy.permits(cmd, self._policy_count)
             if (
                 self._discard_tail
                 or cmd.verb not in allowed
@@ -589,7 +593,7 @@ class SessionBrain(Brain):
                         f"blocked by request constraint ({cmd.verb})" if outside_policy else "unsupported command"
                     )
                     self.feedback.append(
-                        "Nothing was sent. " + self.policy.hint(self.visual_count)
+                        "Nothing was sent. " + self.policy.hint(self._policy_count)
                         if outside_policy
                         else "Remaining lines skipped. Replan from the current screenshot using one action."
                     )
@@ -898,17 +902,30 @@ class SessionBrain(Brain):
             return await self._inspect_condition()
         # Spend the final retry checking the outcome without allowing a
         # different click on the same toggle. No extra model turn or input.
-        self.review_only = self.evidence_only or (
-            self.cfg.visual_limit is not None
-            and self.visual_idle_turns == REFUSED_TURNS_LIMIT - 1
-            and self._visual_skip == "duplicate action blocked"
+        if self._retry_unreadable and self.cfg.visual_limit is not None:
+            self.visual_log(
+                f"visual turn {turn} · unreadable reply · retry with {self.visual_count} actions already sent"
+            )
+        self.review_only = (
+            self.evidence_only
+            or (self._retry_unreadable and self.review_only)
+            or (
+                self.cfg.visual_limit is not None
+                and self.visual_idle_turns == REFUSED_TURNS_LIMIT - 1
+                and self._visual_skip == "duplicate action blocked"
+            )
         )
         self._visual_skip = None
-        prepared = self.policy.prepared(self.visual_count) if self.policy else None
+        run = self.execution
+        if run and run.milestones:
+            self.policy = FieldEntry.for_milestone(run.objective, run.current or "")
+            if self.policy and run.remaining + run.step_actions < self.policy.minimum_actions:
+                self.killswitch.trigger("interactive action limit reached before field entry")
+                return 0, True
+        prepared = self.policy.prepared(self._policy_count) if self.policy else None
         self.trace_source = "keyboard" if prepared else "model"
         if self.policy and not prepared:
-            self.feedback.append(self.policy.hint(self.visual_count))
-        run = self.execution
+            self.feedback.append(self.policy.hint(self._policy_count))
         exhausted = self.cfg.visual_limit is not None and run is not None and run.remaining == 0
         if self.cfg.visual_limit is not None and run:
             self.feedback.append(

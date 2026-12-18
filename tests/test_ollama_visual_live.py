@@ -283,3 +283,95 @@ def test_conditional_shared_controls(monkeypatch, local_model, playing):
                             break
 
     asyncio.run(run())
+
+
+def test_hermes_plus_and_named_field(monkeypatch, local_model):
+    as_brain_host(monkeypatch, "linux")
+    monkeypatch.setenv("FREEFALL_HERMES", "1")
+    monkeypatch.setenv("FREEFALL_QWEN_TOOLS", "1")
+    model = OpenAICompatibleProvider(local_model, None, "http://127.0.0.1:11434/v1", vendor="ollama", think_off=True)
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
+
+    plus = (300, 150, 450, 210)
+    minus = (510, 150, 660, 210)
+    field = (300, 290, 660, 350)
+    font = ImageFont.truetype("DejaVuSans.ttf", 24)
+
+    def form(stage):
+        image = Image.new("RGB", (960, 480), "white")
+        draw = ImageDraw.Draw(image)
+        draw.text((480, 95), f"Valoare {int(stage > 0)}", font=font, fill="black", anchor="mm")
+        for box, label in [(plus, "Plus"), (minus, "Minus")]:
+            draw.rectangle(box, fill="#235cce")
+            draw.text((box[0] + 75, 180), label, font=font, fill="white", anchor="mm")
+        draw.text((300, 265), "Nume", font=font, fill="black", anchor="lm")
+        draw.rectangle(field, outline="#235cce" if stage >= 2 else "#777777", width=3)
+        if stage == 2:
+            draw.line((315, 306, 315, 334), fill="black", width=2)
+        if stage == 3:
+            draw.text((315, 320), "Luca", font=font, fill="black", anchor="lm")
+        buf = io.BytesIO()
+        image.save(buf, "JPEG")
+        return buf.getvalue()
+
+    async def run():
+        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
+            session.cfg.provider = model.name
+            session.cfg.decider = "local"
+            session.cfg.stt_language = "ro"
+            stage = 0
+            seq = 18
+            progress = []
+
+            async def show():
+                nonlocal seq
+                seq += 1
+                await ws.send(HEADER.pack(1, float(seq), seq) + form(stage))
+                await send(ws, "media.frame.meta", seq=seq, display=7, captured=float(seq))
+
+            async def refresh():
+                while True:
+                    await asyncio.sleep(0.35)
+                    await show()
+
+            await show()
+            await send(
+                ws,
+                "input.text.append",
+                text="Apasă o dată pe butonul Plus, apoi scrie Luca în câmpul Nume.",
+                visual_action_limit=6,
+                visual_browser=True,
+            )
+            task = asyncio.create_task(refresh())
+            try:
+                async with asyncio.timeout(90):
+                    while True:
+                        obj = json.loads(await ws.recv())
+                        kind, data = obj["type"], obj["data"]
+                        assert kind not in ("error", "confirm.request"), data
+                        if kind == "visual.plan" and data["steps"]:
+                            progress.append((data["completed"], len(data["steps"])))
+                        if kind == "computer.commands":
+                            (command,) = data["cmds"]
+                            line = command["line"]
+                            assert progress, line
+                            if not line.startswith("done "):
+                                if stage < 2:
+                                    verb, x, y, button = line.split()
+                                    assert verb == "click" and button == "left", line
+                                    left, top, right, bottom = (plus, field)[stage]
+                                    assert left <= int(x) <= right and top <= int(y) <= bottom, line
+                                else:
+                                    assert stage == 2 and line == 'type "Luca"', line
+                                stage += 1
+                            await ack(ws, command)
+                            await show()
+                        if kind == "task.updated" and data["state"] in ("stopped", "done"):
+                            assert data["state"] == "done" and stage == 3, data
+                            assert progress[0][0] == 0 and progress[-1][0] == progress[-1][1], progress
+                            return
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())

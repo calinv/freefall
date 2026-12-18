@@ -51,3 +51,11 @@ La repetarea aceleiași cereri în pauză, modelul a raportat pe rând `same` ș
 - **Brain.** Simularea unei clasificări greșite a reprodus al doilea clic chiar și când se schimbase doar punctuația. Acum Brain verifică zona primului clic înainte de a permite repetarea. Cu Ollama local verifică și pictograma mărită înainte de input. Un refuz explicit în modul Pas cu pas permite o nouă încercare.
 - **Client.** Un eșantion dinaintea clicului nu mai poate servi drept cadru de după clic. Testul Rust acoperă trecerea la următoarea cerere și acceptarea unui eșantion nou cu pixeli identici.
 - **Probe.** Au trecut 606 teste Python, 223 de teste Rust și două probe cu Qwen 8B pe un player simulat. Într-una, butonul secundar a rămas intenționat în starea veche la repetarea cererii. A rămas un singur clic executat. Validarea pe Spotify real cu această versiune rămâne deschisă.
+
+## Hermes în Firefox · recuperarea răspunsului și focusul câmpului
+
+La proba cu Plus și Nume, jurnalul a confirmat un clic, o captură nouă și două răspunsuri Qwen respinse în aceeași tură. Textul original era mascat. Nu cunoaștem forma exactă a răspunsului invalid. Pe un formular sintetic am descoperit separat că modelul putea propune scrierea imediat după clicul pe Plus.
+
+- **Recuperare.** Dacă Brain nu a transmis nicio comandă din tura afectată, cere o singură dată o comandă în text simplu. Verifică răspunsul complet înainte să trimită ceva clientului. Păstrează etapa și bugetul rămas. Testul introduce un răspuns invalid după clicul pe Plus și verifică revenirea la instrumentul Qwen în tura următoare.
+- **Focus.** La un pas care identifică un câmp recunoscut în cererea originală, Brain numără separat acțiunile din pas. Un clic anterior pe alt control nu autorizează scrierea. O propunere cu altă valoare este blocată. Detectarea depinde de formularea cererii și de recunoașterea etichetei în plan. Identitatea vizuală a câmpului rămâne o apreciere a modelului.
+- **Probe.** Au trecut 639 de teste Python, 29 de teste ale clientului desktop și 10 probe locale cu Qwen 8B, inclusiv formularul sintetic cu Hermes. Rămâne proba manuală pe Firefox în KDE.

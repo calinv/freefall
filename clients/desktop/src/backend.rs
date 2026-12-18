@@ -218,6 +218,11 @@ fn request_status(line: String) -> Option<Event> {
         Some(Event::Blocked(
             "Am atins limita de planificare. Verifică rezultatul și cere doar pașii rămași.".into(),
         ))
+    } else if error && line.contains("could not read the model's reply twice in a row") {
+        Some(Event::Blocked(
+            "Modelul nu a dat o comandă validă după două încercări. Verifică rezultatul și cere doar pașii rămași."
+                .into(),
+        ))
     } else if error && line.contains("no progress") && line.contains("rejected command") {
         Some(Event::Blocked(
             "Modelul a propus comenzi invalide. Sesiunea rămâne activă. Poți reformula cererea.".into(),
@@ -762,6 +767,7 @@ fn exhausted_budgets_block_success_messages() {
         "log: brain error stopped: Task stopped: no progress for 3 visual turns (rejected command)",
         "log: brain error stopped: Task stopped: no progress for 3 visual turns (non-command reply)",
         "log: brain error error: interactive action limit reached",
+        "log: brain error error: Model call failed (ollama): the model server could not read the model's reply twice in a row",
         "cmd_1 ok=false interactive action limit reached; do not retry",
     ] {
         assert!(matches!(request_status(line.into()), Some(Event::Blocked(_))));

@@ -6,6 +6,10 @@ import json
 from dataclasses import dataclass
 
 NAME = "freefall_command"
+RETRY_INSTRUCTION = (
+    "Return exactly one plain Freefall command line. No tool calls, JSON, XML, Markdown or explanation. "
+    "Use the latest screenshot and confirmed actions. Never replay a completed action.\n\n"
+)
 INSTRUCTION = (
     'Call freefall_command exactly once. Put one command line in the "command" string, '
     'including for done "summary" or say "question". Do not output any other text.\n\n'
@@ -69,11 +73,11 @@ class CommandReply:
         self.name += function.get("name", "")
         self.arguments += function.get("arguments", "")
 
-    def line(self) -> str:
+    def line(self, *, plain_only: bool = False) -> str:
         if self.invalid or self.finish not in ("stop", "tool_calls"):
             return ""
         if self.called:
-            if self.name != NAME:
+            if plain_only or self.name != NAME:
                 return ""
             try:
                 # Preserve duplicate command keys and distinguish objects from arrays.

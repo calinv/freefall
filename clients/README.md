@@ -273,6 +273,14 @@ Other visual requests start with a plan of up to eight milestones. If planning
 fails, Freefall stops the request before posting input. It never grants
 Hermes access to the general Freefall MCP server.
 
+When a milestone names a field assigned in the original request, Brain
+requires a separate focus click for that field. A click in an earlier
+milestone does not count. The literal comes from the user's request.
+If Qwen's command tool returns an unreadable reply before any command
+of that turn was dispatched, Brain retries that turn once in plain text.
+It checks the entire reply for a single command and keeps the remaining
+action budget. The next turn uses the command tool again.
+
 After two consecutive unusable model replies on an untouched milestone,
 Brain may ask the same local planner once to revise the remaining goals.
 Completed goals and the original budgets carry over. A refusal, an

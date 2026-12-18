@@ -19,6 +19,8 @@ class Message:
     # Planner metadata for providers with a command tool. Never inferred
     # from user text or screen content.
     single_command: bool = False
+    # Only for a replanned turn whose previous reply yielded no commands.
+    retry_unreadable: bool = False
 
 
 @dataclass

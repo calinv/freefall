@@ -323,3 +323,66 @@ def test_cancel_during_revision(visual, monkeypatch):
             assert execution.steps == tuple(STEPS) and execution.remaining == 2
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    ["scrie Luca în câmpul Nume", "trece numele Luca in campul Nume", "să treacă numele Luca în câmpul Nume"],
+)
+def test_hermes_field_focus_after_malformed_plus_verification(monkeypatch, assignment):
+    from freefall.providers import openai_compatible as compat
+    from test_qwen_tools import MODEL, URL, call
+
+    as_brain_host(monkeypatch, "linux")
+    model = compat.OpenAICompatibleProvider(MODEL, None, URL, vendor="ollama", think_off=True)
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
+    monkeypatch.setenv("FREEFALL_HERMES", "1")
+    monkeypatch.setenv("FREEFALL_QWEN_TOOLS", "1")
+    task = "Apasă pe butonul Plus și " + assignment
+    steps = ["Apasă Plus", "Câmpul Nume conține Luca"]
+
+    async def plan(*args):
+        return VisualPlan(tuple(steps))
+
+    monkeypatch.setattr("freefall.server.dispatch.request_plan", plan)
+    replies = iter(
+        [
+            call('{"command":"click 24 24"}'),
+            # The first click ran. Discard a malformed answer that tries to click again.
+            call('{"command":"click 25 24","command":"click 55 24"}'),
+            {"content": 'done "1: Valoare 1"'},
+            {"content": 'type "Luca"'},  # too early
+            {"content": "click 55 24"},
+            {"content": 'type "Other"'},  # not the user's literal
+            {"content": 'type "Luca"'},
+            {"content": 'done "2: Luca in Nume"'},
+        ]
+    )
+    requests = []
+
+    async def events(*args, payload, **kwargs):
+        requests.append(payload)
+        yield {"choices": [{"delta": next(replies)}]}
+        yield {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+
+    monkeypatch.setattr(compat, "sse_json", events)
+
+    async def run():
+        async with client(**VISUAL, confirmations=False, capabilities=["visual.plan"]) as (ws, session):
+            session.cfg.provider = model.name
+            session.cfg.decider = "local"
+            await send(ws, "input.text.append", text=task, visual_action_limit=6, visual_browser=True)
+            await until(ws, "visual.plan", steps=steps)
+            run = session.planning.execution
+            await browser_step(ws, "click 3 2 left", 0)
+            await until(ws, "visual.plan", completed=1)
+            await browser_step(ws, "click 7 2 left", 1)
+            await browser_step(ws, 'type "Luca"', 2)
+            (done,) = (await until(ws, "computer.commands"))["cmds"]
+            assert done["line"] == 'done "2: Luca in Nume"'
+            await ack(ws, done)
+            await until(ws, "task.updated", state="done")
+            assert run.results == (StepResult(1, "model"), StepResult(2, "model")) and run.remaining == 3
+            assert ["tools" in request for request in requests] == [True, True, False, True, True, True, True, True]
+
+    asyncio.run(run())

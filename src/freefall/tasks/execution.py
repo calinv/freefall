@@ -57,6 +57,10 @@ class Execution:
         return self._actions
 
     @property
+    def step_actions(self) -> int:
+        return self._actions - self._step_start
+
+    @property
     def remaining(self) -> int:
         return self.limit - self._actions
 
@@ -105,5 +109,5 @@ class Execution:
     def complete_step(self, source: EvidenceSource) -> None:
         if self.current is None or self._pending_seq is not None:
             raise RuntimeError("step already complete or awaiting observation")
-        self._results.append(StepResult(self.actions - self._step_start, source))
+        self._results.append(StepResult(self.step_actions, source))
         self._step_start = self.actions

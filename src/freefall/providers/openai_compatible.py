@@ -85,18 +85,22 @@ class OpenAICompatibleProvider:
             h["authorization"] = f"Bearer {self._key}"
         return h
 
-    def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
-        p = build_payload(self.model, messages, images, max_tokens)
+    def _visual_command(self, messages: list[Message]) -> Message | None:
         if (
             is_ollama(self.vendor, self.base_url)
             and re.match(r"qwen3-vl(?:$|[:-])", self.model.lower().rsplit("/", 1)[-1])
             and os.getenv("FREEFALL_QWEN_TOOLS") != "0"
         ):
-            for i, message in enumerate(messages):
-                if message.role == "system" and message.single_command:
-                    p["tools"] = [_qwen.TOOL]
-                    p["messages"][i]["content"] = _qwen.INSTRUCTION + message.content
-                    break
+            return next((m for m in messages if m.role == "system" and m.single_command), None)
+        return None
+
+    def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
+        p = build_payload(self.model, messages, images, max_tokens)
+        if command := self._visual_command(messages):
+            instruction = _qwen.RETRY_INSTRUCTION if command.retry_unreadable else _qwen.INSTRUCTION
+            p["messages"][messages.index(command)]["content"] = instruction + command.content
+            if not command.retry_unreadable:
+                p["tools"] = [_qwen.TOOL]
         if self.think_off:
             p.update(OLLAMA_THINK_OFF)
         elif self.reasoning_effort:
@@ -115,7 +119,10 @@ class OpenAICompatibleProvider:
             raise ProviderError(f"no base URL for {self.vendor}")
         self.timing = StreamTiming()
         payload = self.payload(messages, images, max_tokens)
-        reply = _qwen.CommandReply() if payload.get("tools") == [_qwen.TOOL] else None
+        # A plain retry still needs whole-reply validation. Streaming the
+        # first line prematurely could execute part of a multi-action answer.
+        command = self._visual_command(messages)
+        reply = _qwen.CommandReply() if command else None
         async for ev in sse_json(
             f"{self.base_url}/chat/completions",
             headers=self.headers(),
@@ -151,8 +158,8 @@ class OpenAICompatibleProvider:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
         self.timing.mark_done()
-        if reply is not None:
-            line = reply.line()
+        if reply is not None and command is not None:
+            line = reply.line(plain_only=command.retry_unreadable)
             if not line:
                 # The brain retries an unreadable turn once, only before dispatch.
                 raise ProviderError("Qwen tool call parsing failed: expected one complete command")

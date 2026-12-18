@@ -241,11 +241,28 @@ class FieldEntry:
     reason = "unsupported"
 
     @classmethod
+    def for_milestone(cls, objective: str, goal: str) -> FieldEntry | None:
+        # A planner can paraphrase a field assignment. Only the user's
+        # own clause can supply the literal and the destination.
+        clauses = re.split(
+            r"(?:[,;.]\s*|\s+(?:apoi|[șs]i|and|then)\s+)(?:(?:apoi|then|s[ăa])\s+)?"
+            r"(?=(?:scrie|introdu|tasteaz[ăa]|trec[ei]|treac[ăa]|type|enter|write)\b)",
+            objective,
+            flags=re.I,
+        )
+        for clause in clauses:
+            entry = cls.parse(clause.rstrip(" ,;"))
+            if entry and re.search(rf"(?<!\w){re.escape(entry.label)}(?!\w)", goal, re.I):
+                return entry
+        return None
+
+    @classmethod
     def parse(cls, task: str) -> FieldEntry | None:
         # Constrain only unambiguous single-field instructions. Keep composed
         # tasks with the normal planner, including requests to submit a form.
         match = re.fullmatch(
-            r"(?:scrie|introdu|tasteaz[ăa])\s+(?:textul\s+)?(\S.*?)\s+[îi]n\s+c[âa]mpul\s+(\S.*)"
+            r"(?:(?:scrie|introdu|tasteaz[ăa])\s+(?:textul\s+)?|(?:trec[ei]|treac[ăa])\s+(?:numele\s+)?)"
+            r"(\S.*?)\s+[îi]n\s+c[âa]mpul\s+(\S.*)"
             r"|(?:type|enter|write)\s+(\S.*?)\s+(?:in|into)\s+(?:the\s+)?(\S.*?)\s+(?:field|textbox|text box)",
             task.strip().rstrip(".!"),
             re.I,

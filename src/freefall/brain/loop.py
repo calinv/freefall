@@ -497,6 +497,7 @@ class Brain:
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
         self._model_failed = False  # the last turn ended because the model call failed
+        self._retry_unreadable = False
         self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
         self._blip_sleep = asyncio.sleep  # the wait before planning a turn again after a model blip; tests replace it
         self.last_point = None  # PointResult of the last `point` line
@@ -1825,7 +1826,12 @@ class Brain:
             if review:
                 prompt += "\nRead-only visual verification. Only done or say is allowed. No further input."
         messages = [
-            Message("system", prompt, single_command=self.cfg.visual_limit is not None),
+            Message(
+                "system",
+                prompt,
+                single_command=self.cfg.visual_limit is not None,
+                retry_unreadable=self._retry_unreadable,
+            ),
             Message("user", context),
         ]
         self.print(
@@ -2463,6 +2469,7 @@ class Brain:
             self._turn_actions, self._repeat_blocked = [], []
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
+            self._retry_unreadable = reread
             self._turn_commands = 0
             # _turn hands these to the model and clears them; a turn planned
             # again after a model blip gets them back.

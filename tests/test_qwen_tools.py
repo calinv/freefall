@@ -118,3 +118,39 @@ def test_unfinished_reply(monkeypatch, provider, finish):
 def test_exact_echo_before_tool_runs_only_once(monkeypatch, provider):
     deltas = [{"content": "click "}, {"content": "12 34\n"}, call()]
     assert collect(monkeypatch, provider, deltas, finish="tool_calls") == ["click 12 34\n"]
+
+
+def test_unreadable_visual_retry_is_one_buffered_plain_line(monkeypatch, provider):
+    retry = [Message("system", "grammar", single_command=True, retry_unreadable=True), VISUAL[1]]
+    payload = provider.payload(retry, [], 200)
+    assert "tools" not in payload and "one plain Freefall command" in payload["messages"][0]["content"]
+    assert collect(monkeypatch, provider, [{"content": 'done "1: Counter 1"\n'}], messages=retry) == [
+        'done "1: Counter 1"\n'
+    ]
+    assert "tools" in provider.payload(VISUAL, [], 200)
+
+
+@pytest.mark.parametrize(
+    "deltas,finish",
+    [
+        ([{"content": "click 1 2\n"}, {"content": "click 3 4"}], "stop"),
+        ([{"content": "click 1 2\n"}], "length"),
+        ([{"content": "click 1 2\n"}, call()], "tool_calls"),
+        ([call()], "stop"),
+    ],
+)
+def test_retry_cannot_leak_an_early_click(monkeypatch, provider, deltas, finish):
+    retry = [Message("system", "grammar", single_command=True, retry_unreadable=True), VISUAL[1]]
+
+    async def events(*args, **kwargs):
+        for delta in deltas:
+            yield {"choices": [{"index": 0, "delta": delta}]}
+        yield {"choices": [{"delta": {}, "finish_reason": finish}]}
+
+    async def run():
+        with pytest.raises(ProviderError, match="tool call parsing failed"):
+            async for line in provider.stream(retry):
+                pytest.fail(f"partial command escaped: {line}")
+
+    monkeypatch.setattr(compat, "sse_json", events)
+    asyncio.run(run())
