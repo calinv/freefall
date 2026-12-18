@@ -322,6 +322,8 @@ pub struct X11Capture {
     /// Which redirected frames hold only their app's own pixels.
     paint: RefCell<PaintTracker>,
     private_ok: bool,
+    selected: Option<Window>,
+    desktop_region: Option<([f64; 4], Vec<[f64; 4]>)>,
 }
 
 impl X11Capture {
@@ -349,11 +351,68 @@ impl X11Capture {
             redirected: RefCell::new(HashMap::new()),
             paint: RefCell::new(PaintTracker::default()),
             private_ok,
+            selected: None,
+            desktop_region: None,
         })
     }
 
+    /// Full-screen X11 capture reads the root at the selected coordinates.
+    /// Pin the layout so a hotplug cannot silently change the shared region.
+    pub fn select_region(&mut self, region: [f64; 4]) -> Result<(), String> {
+        let layout = self.x.monitors();
+        let entire = layout
+            .iter()
+            .fold([0., 0., 0., 0.], |mut bounds: [f64; 4], [x, y, w, h]| {
+                bounds[2] = bounds[2].max(x + w);
+                bounds[3] = bounds[3].max(y + h);
+                bounds
+            });
+        if self.target.is_some() || (!layout.contains(&region) && region != entire) {
+            return Err("Selecția nu corespunde monitoarelor X11.".into());
+        }
+        self.desktop_region = Some((region, layout));
+        Ok(())
+    }
+
+    /// Resolve once, then filter both capture planning and pixmap reads by XID.
+    pub fn select_window(&mut self, title: &str) -> Result<(), String> {
+        let atom = self
+            .x
+            .conn
+            .intern_atom(true, b"_NET_WM_NAME")
+            .map_err(e)?
+            .reply()
+            .map_err(e)?
+            .atom;
+        let mut selected = None;
+        for o in self.owned() {
+            if Some(o.owner) != self.target || !o.win.viewable || o.win.hidden {
+                continue;
+            }
+            let name = self
+                .x
+                .conn
+                .get_property(false, o.win.id, atom, AtomEnum::ANY, 0, 4096)
+                .map_err(e)?
+                .reply()
+                .map_err(e)?;
+            if name.bytes_after == 0 && name.value == title.as_bytes() {
+                if selected.is_some() {
+                    return Err("multiple X11 windows have the selected title".into());
+                }
+                selected = Some(o.win.id);
+            }
+        }
+        self.selected = Some(selected.ok_or("no visible X11 window matches the selected title")?);
+        Ok(())
+    }
+
     fn owned(&self) -> Vec<Owned> {
-        windows::owned(&self.x.list(), &self.probe)
+        let mut owned = windows::owned(&self.x.list(), &self.probe);
+        if let Some(id) = self.selected {
+            owned.retain(|o| o.win.id == id && Some(o.owner) == self.target);
+        }
+        owned
     }
 
     /// Redirect each of the target's frames once, watch it for drawing
@@ -516,6 +575,7 @@ impl X11Capture {
     pub fn grab_canvas(&mut self, display: u32, plan: &CapturePlan) -> Result<(Canvas, Option<TargetBinding>), String> {
         let bounds = self.display_bounds(display).ok_or("unknown display")?;
         match (plan.keep.is_some(), self.target) {
+            (false, _) if self.selected.is_some() => Err("window selection requires private capture".into()),
             (false, _) => Ok((self.full(plan)?, None)),
             // Private mode: built only from the target's windows. Any failure
             // means no frame, never a fallback to the full screen.
@@ -540,8 +600,12 @@ impl Drop for X11Capture {
 
 impl Capture for X11Capture {
     fn displays(&self) -> Vec<DisplayInfo> {
-        self.x
-            .monitors()
+        let monitors = if let Some((region, _)) = &self.desktop_region {
+            vec![*region]
+        } else {
+            self.x.monitors()
+        };
+        monitors
             .iter()
             .enumerate()
             .map(|(i, m)| DisplayInfo {
@@ -555,6 +619,9 @@ impl Capture for X11Capture {
     }
 
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+        if let Some((region, layout)) = &self.desktop_region {
+            return (display == 1 && &self.x.monitors() == layout).then_some(*region);
+        }
         self.x.monitors().get(display.checked_sub(1)? as usize).copied()
     }
 

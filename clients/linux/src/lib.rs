@@ -65,9 +65,26 @@ pub const CLIENT_NAME: &str = concat!(
     env!("CARGO_PKG_VERSION_MINOR")
 );
 
+fn drive_disclosure(a: &Args, area: &str) -> String {
+    format!(
+        "Freefall is sharing {area} with the brain at {}. \
+         It can move the pointer, change focus and use the keyboard in any focused window. \
+         Stop with Esc twice on X11 or the shortcut you confirmed on Wayland.",
+        a.brain
+    )
+}
+
 /// Shown before the first frame: what is shared, with whom, and how to stop.
 pub fn disclosure(a: &Args) -> String {
+    if a.mode == Mode::Drive {
+        return drive_disclosure(a, "the entire selected monitor (display 1 on X11)");
+    }
     let what = match &a.private {
+        Some(name) if std::env::var_os("FREEFALL_WINDOW_TITLE").is_some() => {
+            format!(
+                "one window and its accessible controls for {name} (on Wayland, share the same window in the portal)"
+            )
+        }
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
     };
@@ -152,50 +169,91 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
 
-fn real_session(a: &Args, gate: Gate) -> Result<(Backends, RunHooks), String> {
-    let real = real_backends(a.mode, a.private.as_deref())?;
+pub fn real_session(a: &Args, gate: Gate) -> Result<(Backends, RunHooks), String> {
+    session_with_backends(a, gate, real_backends(a.mode, a.private.as_deref())?, disclosure(a))
+}
+
+/// Open only the requested logical display area for desktop drive.
+pub fn desktop_session(
+    a: &Args,
+    gate: Gate,
+    selection: portal::DesktopSelection,
+) -> Result<(Backends, RunHooks), String> {
+    if a.private.is_some() || a.mode != Mode::Drive {
+        return Err("Desktop control requires non-private drive mode".into());
+    }
+    let real = build_backends(a.mode, None, Some(selection))?;
+    session_with_backends(a, gate, real, drive_disclosure(a, "the selected screen area"))
+}
+
+fn session_with_backends(a: &Args, gate: Gate, real: Real, sharing: String) -> Result<(Backends, RunHooks), String> {
     let monitor = require_monitor(a.mode, real.monitor).map_err(|why| with_cause(why, real.monitor_error))?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
         // What is shared, printed once the user said yes.
-        consent: Some(gate.sharing(disclosure(a))),
+        consent: Some(gate.sharing(sharing)),
         owner_token: None,
     };
     Ok((real.backends, hooks))
 }
 
-/// Stdin carries requests, never consent. Only readiness goes to stdout so
-/// text from the model cannot impersonate the end of a request.
-fn interactive(a: &Args) -> Result<(), String> {
+fn visual_request(line: &str) -> Option<(&str, bool)> {
+    let task = line.strip_prefix("\u{1f}browser\t");
+    let text = task.unwrap_or(line);
+    (!text.trim().is_empty() && !is_confirmation_reply(text)).then_some((text, task.is_some()))
+}
+
+fn is_confirmation_reply(line: &str) -> bool {
+    line.strip_prefix("approve ")
+        .or_else(|| line.strip_prefix("deny "))
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Session consent always uses the controlling terminal. Only client-generated
+/// records go to stdout. Confirmations use a per-action challenge and expire.
+fn interactive(a: &Args, max_actions: u8) -> Result<(), String> {
     use freefall_client_core::session::Client;
     use freefall_client_core::transport::WsTransport;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, Write};
     use std::sync::mpsc::{TryRecvError, sync_channel};
     use std::time::Duration;
 
-    runner::check_interactive(a)?;
-    let (backends, hooks) = if a.fake {
-        (fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0, RunHooks::fake())
-    } else {
+    let prepare = || {
         let gate = Gate::new(
             freefall_client_core::consent::default_path(),
             a.yes,
-            Box::new(|question| {
-                let mut tty = BufReader::new(std::fs::File::open("/dev/tty").ok()?);
-                eprint!("{question}");
-                let mut line = String::new();
-                (tty.read_line(&mut line).ok()? > 0).then_some(line)
-            }),
+            Box::new(runner::ask_tty),
         );
-        real_session(a, gate)?
+        real_session(a, gate)
     };
     let (tx, rx) = sync_channel(1);
+    let rx = std::rc::Rc::new(rx);
     // Start reading after consent, even when stdin and /dev/tty are the same.
     let mut sender = Some(tx);
-    let next = |c: &mut Client<WsTransport>| {
+    let next = |c: &mut Client<WsTransport>, stopped: bool| {
         if let Some(tx) = sender.take() {
+            if a.mode == Mode::Drive {
+                let replies = rx.clone();
+                c.visual_confirm = Some(Box::new(move |r| {
+                    let id = &r.confirm_id;
+                    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return false;
+                    }
+                    let summary: String = r
+                        .summary
+                        .chars()
+                        .map(|ch| if ch.is_control() { ' ' } else { ch })
+                        .collect();
+                    if writeln!(std::io::stdout(), "confirm {id} {summary}").is_err() {
+                        return false;
+                    }
+                    replies
+                        .recv_timeout(Duration::from_secs(52))
+                        .is_ok_and(|reply| reply == format!("approve {id}"))
+                }));
+            }
             std::thread::spawn(move || {
                 for line in std::io::stdin().lock().lines() {
                     let Ok(line) = line else { break };
@@ -205,6 +263,9 @@ fn interactive(a: &Args) -> Result<(), String> {
                 }
             });
         }
+        if stopped {
+            writeln!(std::io::stdout(), "stopped").map_err(|e| e.to_string())?;
+        }
         writeln!(std::io::stdout(), "ready").map_err(|e| e.to_string())?;
         loop {
             c.poll_user()?;
@@ -212,6 +273,16 @@ fn interactive(a: &Args) -> Result<(), String> {
                 return Ok(None);
             }
             match rx.try_recv() {
+                // A late answer must never be treated as a fresh user task.
+                Ok(line) if a.mode == Mode::Drive => {
+                    let Some((text, browser)) = visual_request(&line) else {
+                        continue;
+                    };
+                    if browser {
+                        c.mark_next_visual_browser();
+                    }
+                    return Ok(Some(text.to_owned()));
+                }
                 Ok(text) => return Ok(Some(text)),
                 Err(TryRecvError::Disconnected) => return Ok(None),
                 Err(TryRecvError::Empty) => {
@@ -220,7 +291,26 @@ fn interactive(a: &Args) -> Result<(), String> {
             }
         }
     };
-    runner::run_interactive(CLIENT_NAME, a, backends, hooks, |line| eprintln!("{line}"), next)
+    if a.mode == Mode::Drive {
+        return runner::run_visual(CLIENT_NAME, a, max_actions, prepare, |line| eprintln!("{line}"), next);
+    }
+    let (backends, hooks) = if a.fake {
+        (
+            fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0,
+            RunHooks::fake(),
+        )
+    } else {
+        prepare()?
+    };
+    runner::run_interactive(
+        CLIENT_NAME,
+        a,
+        max_actions,
+        backends,
+        hooks,
+        |line| eprintln!("{line}"),
+        next,
+    )
 }
 
 /// The core's `UserMonitor`: the session polls it between brain messages and
@@ -233,6 +323,7 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let visual = args.first().is_some_and(|arg| arg == "--interactive-visual");
     let (args, max_width) = match take_max_width(args) {
         Ok(split) => split,
         Err(e) => {
@@ -243,20 +334,47 @@ pub fn main() -> i32 {
     if let Some(width) = max_width {
         pixels::set_frame_width(width);
     }
-    let requests = args.first().is_some_and(|arg| arg == "--interactive");
-    let a = match runner::parse_args(&args[usize::from(requests)..]) {
+    let window = args.first().is_some_and(|arg| arg == "--interactive-window");
+    let requests = visual || window || args.first().is_some_and(|arg| arg == "--interactive");
+    let parsed = if visual {
+        runner::parse_visual_args(&args[1..])
+    } else if requests {
+        runner::parse_interactive_args(&args[1..])
+    } else {
+        runner::parse_args(&args).map(|a| (a, 1))
+    };
+    let (a, max_actions) = match parsed {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
             if e.starts_with("usage:") || e.contains("\nusage:") {
                 eprintln!("{MAX_WIDTH_USAGE}");
-                eprintln!("       --interactive as first flag: one request per line (dry-run or background --private APP)");
+                eprintln!(
+                    "       --interactive as first flag: one request per line (dry-run or background --private APP)"
+                );
+                eprintln!(
+                    "       --interactive-window as first flag requires --private pid:N, FREEFALL_WINDOW_TITLE and FREEFALL_WINDOW_START (process start ticks)"
+                );
+                eprintln!(
+                    "       --interactive-visual --mode drive requires a launcher-owned local brain and terminal approval for monitor, pointer and keyboard access"
+                );
+                eprintln!(
+                    "       [--max-actions N] 1 to 12 per request for private background (default 1) or visual (default 6)"
+                );
             }
             return 2;
         }
     };
+    if window
+        && (a.fake
+            || std::env::var_os("FREEFALL_WINDOW_TITLE").is_none()
+            || std::env::var_os("FREEFALL_WINDOW_START").is_none())
+    {
+        eprintln!("--interactive-window requires real backends, FREEFALL_WINDOW_TITLE and FREEFALL_WINDOW_START");
+        return 2;
+    }
     if requests {
-        return runner::exit_code(interactive(&a));
+        return runner::exit_code(interactive(&a, max_actions));
     }
     let print = |line: String| println!("{line}");
     // A run without --text only checks the connection: it builds no screen
@@ -273,13 +391,21 @@ pub fn main() -> i32 {
 
 /// The Linux backends for this session.
 pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    build_backends(mode, private, None)
+}
+
+fn build_backends(
+    mode: Mode,
+    private: Option<&str>,
+    desktop: Option<portal::DesktopSelection>,
+) -> Result<Real, String> {
     #[cfg(target_os = "linux")]
     {
-        linux::build(mode, private)
+        linux::build(mode, private, desktop)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (mode, private);
+        let _ = (mode, private, desktop);
         Err("the real Linux backends run on Linux only; use --fake here".into())
     }
 }
@@ -316,7 +442,39 @@ mod linux {
             .collect()
     }
 
-    pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    fn selected_window(
+        private: Option<&str>,
+        mode: Mode,
+        title: Option<String>,
+        start: Option<String>,
+    ) -> Result<Option<(TargetBinding, String)>, String> {
+        if title.is_none() && start.is_none() {
+            return Ok(None);
+        }
+        if mode == Mode::Drive {
+            return Err("window selection cannot use global input".into());
+        }
+        let pid = private
+            .and_then(|q| q.strip_prefix("pid:"))
+            .and_then(|p| p.parse().ok())
+            .ok_or("window selection requires --private pid:N")?;
+        let title = title
+            .filter(|t| !t.trim().is_empty())
+            .ok_or("missing FREEFALL_WINDOW_TITLE")?;
+        let start_time = start
+            .and_then(|s| s.parse().ok())
+            .ok_or("invalid FREEFALL_WINDOW_START")?;
+        Ok(Some((TargetBinding { pid, start_time }, title)))
+    }
+
+    pub fn build(mode: Mode, private: Option<&str>, desktop: Option<portal::DesktopSelection>) -> Result<Real, String> {
+        let env = |name| std::env::var_os(name).map(|v| v.into_string().unwrap_or_default());
+        let selection = selected_window(
+            private,
+            mode,
+            env("FREEFALL_WINDOW_TITLE"),
+            env("FREEFALL_WINDOW_START"),
+        )?;
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
         let (monitor, tx) = ChannelMonitor::new();
@@ -335,13 +493,25 @@ mod linux {
                 let x = x11::X11::connect()?;
                 let target = match (private, atspi.as_mut()) {
                     (Some(name), Some(a)) => Some(target::resolve_waiting(name, REGISTER_WAIT, REGISTER_POLL, || {
-                        let mut candidates = x.candidates(&probe);
+                        // Scoped runs need the accessibility tree even if X already sees the window.
+                        let mut candidates = if selection.is_none() {
+                            x.candidates(&probe)
+                        } else {
+                            Vec::new()
+                        };
                         candidates.extend(atspi_candidates(a, &probe));
                         candidates
                     })?),
                     _ => None,
                 };
-                let capture = x11::X11Capture::new(x, target)?;
+                let ax = ax_backend(atspi, target, selection.as_ref())?;
+                let mut capture = x11::X11Capture::new(x, target)?;
+                if let Some(desktop) = desktop {
+                    capture.select_region(desktop.region)?;
+                }
+                if let Some((_, title)) = selection {
+                    capture.select_window(&title)?;
+                }
                 let input: Box<dyn Input> = if mode == Mode::Drive {
                     Box::new(x11::XTestInput::new(x11::X11::connect()?)?)
                 } else {
@@ -354,7 +524,7 @@ mod linux {
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi),
+                        ax,
                         input,
                         probe: Box::new(ProcProbe),
                     },
@@ -370,7 +540,12 @@ mod linux {
                     })?),
                     _ => None,
                 };
-                let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
+                let ax = ax_backend(atspi, target, selection.as_ref())?;
+                let portal = portal_dbus::Portal::connect()?;
+                let mut session = match desktop {
+                    Some(selection) => portal.start_desktop(selection)?,
+                    None => portal.start(target.is_some(), mode == Mode::Drive)?,
+                };
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, &session.stream)?;
                 let session = std::rc::Rc::new(session);
                 let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target);
@@ -387,7 +562,7 @@ mod linux {
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi),
+                        ax,
                         input,
                         probe: Box::new(ProcProbe),
                     },
@@ -399,11 +574,38 @@ mod linux {
         }
     }
 
-    fn ax_backend(atspi: Option<atspi_dbus::DbusSource>) -> Box<dyn Accessibility> {
-        match atspi {
-            Some(src) => Box::new(ax::AtspiAx::new(src, Box::new(ProcProbe))),
-            None => Box::new(NoAccessibility),
+    fn ax_backend(
+        atspi: Option<atspi_dbus::DbusSource>,
+        target: Option<TargetBinding>,
+        selection: Option<&(TargetBinding, String)>,
+    ) -> Result<Box<dyn Accessibility>, String> {
+        let Some(src) = atspi else {
+            return Ok(Box::new(NoAccessibility));
+        };
+        let mut ax = ax::AtspiAx::new(src, Box::new(ProcProbe));
+        if let Some((expected, title)) = selection {
+            if Some(*expected) != target {
+                return Err("selected process has exited or changed".into());
+            }
+            ax.select_window(*expected, title)?;
         }
+        Ok(Box::new(ax))
+    }
+
+    #[test]
+    fn selection_requires_complete_process_and_window_identity() {
+        let select = |private, title: &str, start: &str| {
+            selected_window(private, Mode::Background, Some(title.into()), Some(start.into()))
+        };
+        assert!(select(None, "Doc", "7").is_err());
+        assert!(select(Some("editor"), "Doc", "7").is_err());
+        assert!(select(Some("pid:10"), "", "7").is_err());
+        assert!(select(Some("pid:10"), "Doc", "bad").is_err());
+        assert_eq!(
+            select(Some("pid:10"), "Doc", "7").unwrap(),
+            Some((TargetBinding { pid: 10, start_time: 7 }, "Doc".into()))
+        );
+        assert!(selected_window(None, Mode::Drive, None, None).unwrap().is_none());
     }
 
     /// Full screen: no target, so no app's tree is ever read.
@@ -442,6 +644,19 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn browser_hint_is_removed_before_filtering_late_replies() {
+        let prefix = "\u{1f}browser\t";
+        assert_eq!(visual_request(&format!("{prefix}go")), Some(("go", true)));
+        assert_eq!(visual_request("browser\tgo"), Some(("browser\tgo", false)));
+        assert_eq!(visual_request(prefix), None);
+        for action in ["approve", "deny"] {
+            let reply = format!("{action} {}", "a".repeat(32));
+            assert_eq!(visual_request(&reply), None);
+            assert_eq!(visual_request(&format!("{prefix}{reply}")), None);
+        }
     }
 
     #[test]
@@ -496,6 +711,11 @@ mod tests {
         assert!(disclosure(&private).contains("only the windows of gedit"));
         assert_eq!(platform_of(CLIENT_NAME), Some("linux"));
         assert!(require_monitor(Mode::DryRun, None).is_ok());
+        assert!(require_monitor(Mode::Drive, None).is_err());
+        let (drive, _) = runner::parse_visual_args(&s(&["--mode", "drive"])).unwrap();
+        for word in ["monitor", "pointer", "keyboard", "focused window"] {
+            assert!(disclosure(&drive).contains(word));
+        }
         assert!(require_monitor(Mode::Guide, None).is_ok());
         assert!(
             require_monitor(Mode::Background, None)

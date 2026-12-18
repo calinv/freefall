@@ -84,6 +84,23 @@ fn another_freefall(error: String) -> String {
 
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
+pub type VisualConfirm = Box<dyn FnMut(&ConfirmRequest) -> bool>;
+
+pub type VisualFrame = Box<dyn FnMut(u32, &[u8])>;
+/// The UI checks the exact global positions that the input backend will use.
+pub type VisualBefore = Box<dyn FnMut(&WireCommand, &[plan::PlannedEvent]) -> bool>;
+/// Optional desktop pointer driver. Called only after approval and budget checks.
+pub type VisualPointer = Box<
+    dyn FnMut(
+        &WireCommand,
+        Mapping,
+        &[plan::PlannedEvent],
+        &mut dyn crate::backend::Input,
+        Instant,
+    ) -> Result<&'static str, String>,
+>;
+pub type VisualResult = Box<dyn FnMut(&WireCommand, &CommandResult)>;
+pub type VisualMessage = Box<dyn FnMut(&str)>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -119,6 +136,28 @@ fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
     }
 }
 
+pub(crate) struct ActionBudget {
+    limit: u8,
+    remaining: u8,
+    after_seq: u32,
+    pub(crate) deadline: Option<Instant>,
+}
+
+impl ActionBudget {
+    pub(crate) fn new(limit: u8) -> Self {
+        Self {
+            limit,
+            remaining: 0,
+            after_seq: 0,
+            deadline: None,
+        }
+    }
+
+    pub(crate) fn arm(&mut self) {
+        self.remaining = self.limit;
+    }
+}
+
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
@@ -140,13 +179,23 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
-    /// Interactive background only. Closed while idle, consumed before the
+    /// Interactive action budgets. Closed while idle, consumed before the
     /// OS call because even a failed reply can mean the app already acted.
-    pub(crate) interactive_action: Option<bool>,
+    pub(crate) visual_action: Option<ActionBudget>,
+    next_visual_browser: bool,
+    pub(crate) interactive_action: Option<ActionBudget>,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    pub visual_confirm: Option<VisualConfirm>,
+    /// Local UI only. The JPEG and raw brain messages can contain private data.
+    pub visual_frame: Option<VisualFrame>,
+    pub visual_message: Option<VisualMessage>,
+    /// Called only for validated physical input. False closes this request.
+    pub visual_before: Option<VisualBefore>,
+    pub visual_pointer: Option<VisualPointer>,
+    pub visual_result: Option<VisualResult>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -177,8 +226,16 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            visual_action: None,
+            next_visual_browser: false,
             interactive_action: None,
             monitor: None,
+            visual_confirm: None,
+            visual_frame: None,
+            visual_message: None,
+            visual_before: None,
+            visual_pointer: None,
+            visual_result: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -289,8 +346,54 @@ impl<T: Transport> Client<T> {
         Err(format!("{NOT_OURS} (no session.created from the brain)"))
     }
 
+    /// Ask the verified local brain which window the user meant before
+    /// sending a screenshot. This request never arms mouse or keyboard input.
+    pub fn resolve_visual(&mut self, request: &VisualResolve) -> Result<VisualResolved, String> {
+        if self.stopped
+            || self.session.is_none()
+            || self.cfg.owner_token.is_none()
+            || self.cfg.mode != Mode::Drive
+            || !self.cfg.drive_consent
+            || self.visual_action.as_ref().is_none_or(|budget| budget.remaining != 0)
+        {
+            return Err("Visual session is not ready".into());
+        }
+        self.send(ev::VISUAL_RESOLVE, request)?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            self.poll_user()?;
+            if self.stopped {
+                break;
+            }
+            match self.pump(Duration::from_millis(50))? {
+                Some(BrainEvent::VisualResolved(choice)) if choice.request_id == request.request_id => {
+                    return Ok(choice);
+                }
+                Some(BrainEvent::Error(error)) => return Err(error.message),
+                _ => {}
+            }
+        }
+        Err("No window selection from the brain".into())
+    }
+
+    /// Hint for the next text submission only. Never enables visual actions.
+    pub fn mark_next_visual_browser(&mut self) {
+        self.next_visual_browser = self.visual_action.is_some();
+    }
+
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
-        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+        let browser = std::mem::take(&mut self.next_visual_browser);
+        let mut data = json!({ "text": text });
+        if let Some(budget) = &self.interactive_action {
+            data["element_action_limit"] = budget.limit.into();
+        }
+        if let Some(budget) = &self.visual_action {
+            data["visual_action_limit"] = budget.limit.into();
+            if browser {
+                data["visual_browser"] = true.into();
+            }
+        }
+        self.send(ev::INPUT_TEXT_APPEND, &data)
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -326,6 +429,9 @@ impl<T: Transport> Client<T> {
         let size = [frame.width, frame.height];
         self.t
             .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
+        if let Some(show) = &mut self.visual_frame {
+            show(seq, &frame.jpeg);
+        }
         let private = plan.keep.is_some();
         let meta = FrameMeta {
             seq,
@@ -407,6 +513,9 @@ impl<T: Transport> Client<T> {
             Some(Incoming::Text(t)) => t,
         };
         let event = BrainEvent::parse(&text)?;
+        if let Some(show) = &mut self.visual_message {
+            show(&text);
+        }
         self.handle(&event)?;
         Ok(Some(event))
     }
@@ -431,8 +540,25 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                self.log.push(format!("confirm {:?}: {}", approved, r.summary));
+                let approved = if self.visual_action.is_some() {
+                    let budget = self.visual_action.take();
+                    // Suspend input while the console asks the user. Poll the stop
+                    // shortcut before restoring the budget, even on a refusal.
+                    let answer = !self.stopped
+                        && self.queue.is_empty()
+                        && budget.as_ref().is_some_and(|b| b.remaining > 0)
+                        && self.visual_confirm.as_mut().is_some_and(|ask| ask(r));
+                    self.poll_user()?;
+                    self.visual_action = budget;
+                    if !answer || self.stopped {
+                        self.close_request();
+                    }
+                    answer && !self.stopped
+                } else {
+                    let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                    self.log.push(format!("confirm {:?}: {}", approved, r.summary));
+                    approved
+                };
                 self.send(
                     ev::CONFIRM_REPLY,
                     &ConfirmReply {
@@ -464,7 +590,7 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(_) | BrainEvent::VisualResolved(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -488,6 +614,9 @@ impl<T: Transport> Client<T> {
                 self.wake = None;
             }
             let result = self.execute(&c);
+            if let Some(show) = &mut self.visual_result {
+                show(&c, &result);
+            }
             self.finished.push(result);
             self.queue.pop_front();
         }
@@ -534,6 +663,20 @@ impl<T: Transport> Client<T> {
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        if self.visual_action.is_some()
+            && !matches!(
+                &line,
+                Line::Move { .. }
+                    | Line::Click { .. }
+                    | Line::Double { .. }
+                    | Line::Drag { .. }
+                    | Line::Scroll { .. }
+                    | Line::Type { .. }
+                    | Line::Press { .. }
+            )
+        {
+            return Err("unsupported interactive visual input".into());
+        }
         if self.interactive_action.is_some() && !line.is_element() {
             return Err("interactive background supports only element actions".into());
         }
@@ -563,8 +706,80 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
-        match self.b.input.post(&events, self.cfg.mode, target) {
-            Ok(via) => Ok(json!({ "via": via })),
+        let remaining = if let Some(budget) = &mut self.visual_action {
+            if budget.remaining == 0 || seq <= budget.after_seq {
+                return Err("visual action requires a new request or a fresh frame".into());
+            }
+            // Invalidate all pre-action frames. A partial input failure can
+            // still have changed the desktop, so suspend further input.
+            budget.after_seq = self.seq;
+            let left = budget.remaining - 1;
+            budget.remaining = 0;
+            Some(left)
+        } else {
+            None
+        };
+        let started = Instant::now();
+        if remaining.is_some()
+            && let Some(ask) = &mut self.visual_before
+        {
+            // The budget is closed. Suspend the queue while the UI receives
+            // input so the approval click itself doesn't trigger takeover.
+            // Still process the emergency shortcut before any physical input.
+            let pending = std::mem::take(&mut self.queue);
+            let accepted = ask(c, &events);
+            let decision = self.poll_user();
+            self.queue = pending;
+            if decision? != Decision::Ignore || self.stopped {
+                return Err("visual action stopped by the user".into());
+            }
+            if !accepted {
+                return Err("visual action declined by the user".into());
+            }
+        }
+        if self
+            .visual_action
+            .as_ref()
+            .and_then(|b| b.deadline)
+            .is_some_and(|end| Instant::now() >= end)
+        {
+            return Err("visual action expired".into());
+        }
+        let posted = if remaining.is_some()
+            && self.cfg.mode == Mode::Drive
+            && target.is_none()
+            && line.point().is_some()
+            && let Some(pointer) = &mut self.visual_pointer
+        {
+            let ack_deadline = started + Duration::from_secs(27);
+            let end = self
+                .visual_action
+                .as_ref()
+                .and_then(|b| b.deadline)
+                .map_or(ack_deadline, |t| t.min(ack_deadline));
+            pointer(c, mapping, &events, self.b.input.as_mut(), end)
+        } else {
+            self.b.input.post(&events, self.cfg.mode, target)
+        };
+        match posted {
+            Ok(via) => {
+                if let (Some(budget), Some(left)) = (&mut self.visual_action, remaining) {
+                    budget.remaining = left;
+                }
+                if self.visual_action.is_some() {
+                    let action = match line {
+                        Line::Move { x, y } => format!("move {x} {y}"),
+                        Line::Click { x, y, .. } => format!("click {x} {y}"),
+                        Line::Double { x, y } => format!("double {x} {y}"),
+                        Line::Press { .. } => "press".to_owned(),
+                        Line::Type { .. } => "type".to_owned(),
+                        Line::Drag { .. } => "drag".to_owned(),
+                        _ => "scroll".to_owned(),
+                    };
+                    self.log.push(format!("visual action: {action}"));
+                }
+                Ok(json!({ "via": via }))
+            }
             Err(e) => {
                 // Part of the events may have gone out: let go of anything
                 // the agent still holds before reporting the failure.
@@ -652,6 +867,20 @@ impl<T: Transport> Client<T> {
         Err("bad_command: this client cannot open apps or folders yet".into())
     }
 
+    /// Even an unchanged UI must get a new table ID after an action or request.
+    pub(crate) fn close_request(&mut self) {
+        if let Some(budget) = &mut self.visual_action {
+            budget.remaining = 0;
+            budget.after_seq = self.seq;
+        }
+        if let Some(budget) = &mut self.interactive_action {
+            budget.remaining = 0;
+            budget.after_seq = self.seq;
+            self.tables.clear();
+            self.last_table = None;
+        }
+    }
+
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
         let target = self.binding().ok_or("no_target_app")?;
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
@@ -661,6 +890,18 @@ impl<T: Transport> Client<T> {
         };
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
+        }
+        if let Some(budget) = &self.interactive_action {
+            if budget.remaining == 0 {
+                return Err("interactive action limit reached; do not retry".into());
+            }
+            if !c
+                .frame_seq
+                .or(c.seq)
+                .is_some_and(|seq| seq > budget.after_seq && seq <= self.seq)
+            {
+                return Err("stale_target".into());
+            }
         }
         let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
@@ -719,12 +960,14 @@ impl<T: Transport> Client<T> {
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
-        if let Some(allowed) = &mut self.interactive_action
-            && !std::mem::take(allowed)
-        {
-            return Err("one element action per interactive request; do not retry".into());
-        }
+        // A lost reply can mean the app already acted. Only reopen the
+        // remaining allowance after success, with a new capture required.
+        let remaining = self.interactive_action.as_ref().map(|b| b.remaining - 1);
+        self.close_request();
         let via = self.b.ax.act(target, &current, &action)?;
+        if let (Some(budget), Some(left)) = (&mut self.interactive_action, remaining) {
+            budget.remaining = left;
+        }
         Ok(json!({ "via": via, "element": read_back }))
     }
 
@@ -737,7 +980,8 @@ impl<T: Transport> Client<T> {
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        let visual_busy = self.visual_action.as_ref().is_some_and(|budget| budget.remaining > 0);
+        let busy = interrupts && (visual_busy || !self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
@@ -747,17 +991,25 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
+        self.close_request();
         let released = self.release_input();
         self.wake = None;
-        let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
         let at = self.now();
-        self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
-            cmd_id: id.clone(),
-            ok: false,
-            at,
-            error: Some("bad_command: interrupted by the user".into()),
-            observed: None,
-        }));
+        let mut cmd_ids = Vec::with_capacity(self.queue.len());
+        for command in self.queue.drain(..) {
+            let result = CommandResult {
+                cmd_id: command.cmd_id.clone(),
+                ok: false,
+                at,
+                error: Some("bad_command: interrupted by the user".into()),
+                observed: None,
+            };
+            if let Some(show) = &mut self.visual_result {
+                show(&command, &result);
+            }
+            cmd_ids.push(command.cmd_id);
+            self.finished.push(result);
+        }
         let nack = InputNack {
             scope,
             cmd_ids,
@@ -803,7 +1055,200 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interactive_background_only_allows_one_element_action_while_armed() {
+    fn resolving_a_window_requires_idle_visual_drive_and_matches_the_reply() {
+        let (transport, mut brain) = crate::transport::mem_pair();
+        let (backends, handles) = crate::fakes::backends(None);
+        let mut cfg = ClientConfig::new("freefall-linux/0.3");
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        cfg.owner_token = Some("fixture".into());
+        let mut c = Client::new(cfg, transport, backends);
+        let query = VisualResolve {
+            request_id: "new".into(),
+            text: "Deschide browserul".into(),
+            apps: vec!["chrome".into(), "firefox".into()],
+            selected: Some(1),
+            default_browser: None,
+        };
+        assert!(c.resolve_visual(&query).is_err());
+        c.session = Some("sess".into());
+        c.visual_action = Some(ActionBudget::new(1));
+        for (id, index) in [("old", 0), ("new", 1)] {
+            let data = json!({"request_id":id, "action":"focus", "index":index});
+            brain
+                .send_text(encode(ev::VISUAL_RESOLVED, Some("sess"), 0., 1, &data))
+                .unwrap();
+        }
+        assert_eq!(c.resolve_visual(&query).unwrap().index, Some(1));
+        assert!(handles.posted.borrow().is_empty());
+        let budget = c.visual_action.as_mut().unwrap();
+        assert_eq!(budget.remaining, 0);
+        budget.arm();
+        assert!(c.resolve_visual(&query).is_err());
+    }
+
+    #[test]
+    fn visual_hooks_observe_frames_messages_and_results_and_can_prevent_input() {
+        use crate::safety::UserEventKind;
+        use std::{
+            cell::{Cell, RefCell},
+            rc::Rc,
+        };
+        for (approve, stop, expired) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+            (true, false, false),
+        ] {
+            let (transport, mut brain) = crate::transport::mem_pair();
+            let (backends, handles) = crate::fakes::backends(None);
+            let mut cfg = ClientConfig::new("freefall-linux/0.3");
+            cfg.mode = Mode::Drive;
+            cfg.drive_consent = true;
+            let mut c = Client::new(cfg, transport, backends);
+            let mut budget = ActionBudget::new(2);
+            budget.arm();
+            budget.deadline = expired.then(Instant::now);
+            c.visual_action = Some(budget);
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let frames = seen.clone();
+            c.visual_frame = Some(Box::new(move |seq, jpeg| {
+                assert!(!jpeg.is_empty());
+                frames.borrow_mut().push(format!("frame {seq}"));
+            }));
+            let messages = seen.clone();
+            c.visual_message = Some(Box::new(move |text| {
+                assert!(text.contains(ev::SAFETY_STARTED));
+                messages.borrow_mut().push("message".to_owned());
+            }));
+            let results = seen.clone();
+            c.visual_result = Some(Box::new(move |cmd, result| {
+                assert_eq!(cmd.cmd_id, result.cmd_id);
+                results.borrow_mut().push(format!("{} {}", cmd.cmd_id, result.ok));
+            }));
+            let waiting = Rc::new(Cell::new(false));
+            let monitor = waiting.clone();
+            c.set_user_monitor(Box::new(move || {
+                if !monitor.replace(false) {
+                    return vec![];
+                }
+                let kind = if stop {
+                    UserEventKind::KeyDown { escape: true }
+                } else {
+                    UserEventKind::MouseDown
+                };
+                vec![UserEvent { kind, tag: 0, t: 1.0 }; 2]
+            }));
+            c.visual_before = Some(Box::new(move |cmd, events| {
+                assert_eq!(cmd.cmd_id, "click");
+                assert!(matches!(
+                    events,
+                    [
+                        plan::PlannedEvent::MouseMove { .. },
+                        plan::PlannedEvent::MouseDown { .. },
+                        plan::PlannedEvent::MouseUp { .. }
+                    ]
+                ));
+                waiting.set(true);
+                approve
+            }));
+            c.capture_once().unwrap();
+            brain
+                .send_text(encode(ev::SAFETY_STARTED, None, 0., 1, &json!({})))
+                .unwrap();
+            c.pump(Duration::from_secs(1)).unwrap();
+            c.queue = serde_json::from_value(json!([
+                {"cmd_id":"bad", "line":"hold shift", "frame_seq":1},
+                {"cmd_id":"done", "line":"done"},
+                {"cmd_id":"click", "line":"click 10 10", "frame_seq":1}
+            ]))
+            .unwrap();
+            c.run_queue().unwrap();
+            let posted = approve && !stop && !expired;
+            assert_eq!(c.stopped(), stop);
+            assert_eq!(!handles.posted.borrow().is_empty(), posted);
+            assert_eq!(c.visual_action.as_ref().unwrap().remaining, u8::from(posted));
+            assert_eq!(
+                seen.borrow().as_slice(),
+                [
+                    "frame 1",
+                    "message",
+                    "bad false",
+                    "done true",
+                    &format!("click {posted}")
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn visual_requests_require_new_frames_and_never_read_an_accessibility_tree() {
+        let (transport, _brain) = crate::transport::mem_pair();
+        let (backends, handles) = crate::fakes::backends(None);
+        let mut cfg = ClientConfig::new("freefall-linux/0.3");
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        let mut c = Client::new(cfg, transport, backends);
+        c.visual_action = Some(ActionBudget::new(2));
+        let input = |line: &str, seq| {
+            serde_json::from_value(json!({
+                "cmd_id": "c1", "line": line, "frame_seq": seq, "mode":"drive"
+            }))
+            .unwrap()
+        };
+        assert!(c.capture_once().unwrap());
+        assert!(c.run(&input("click 10 10", 1)).is_err());
+        c.visual_action.as_mut().unwrap().arm();
+        for bad in ["click 1280 800", "press #1", "hold shift", "open Firefox"] {
+            assert!(c.run(&input(bad, 1)).is_err());
+        }
+        assert!(handles.posted.borrow().is_empty());
+        assert!(c.run(&input("click 10 10", 1)).is_ok());
+        assert!(c.run(&input("press a", 1)).is_err());
+        assert!(c.capture_once().unwrap());
+        assert!(c.run(&input("press a", 2)).is_ok());
+        assert!(c.capture_once().unwrap());
+        assert!(c.run(&input("press b", 3)).is_err());
+        c.close_request();
+        c.visual_action.as_mut().unwrap().arm();
+        assert!(c.run(&input("press a", 3)).is_err());
+        assert!(c.capture_once().unwrap());
+        *handles.fail_after.borrow_mut() = Some(1);
+        assert!(c.run(&input("press a", 4)).is_err());
+        assert!(c.capture_once().unwrap());
+        assert!(c.run(&input("press a", 5)).is_err());
+        assert!(handles.ax_reads.borrow().is_empty());
+        assert!(handles.held.borrow().names().is_empty());
+    }
+
+    #[test]
+    fn visual_confirmations_are_per_action_and_require_an_armed_session() {
+        let (transport, _brain) = crate::transport::mem_pair();
+        let (backends, _) = crate::fakes::backends(None);
+        let mut cfg = ClientConfig::new("freefall-linux/0.3");
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        let mut c = Client::new(cfg, transport, backends);
+        c.visual_action = Some(ActionBudget::new(2));
+        let ask = BrainEvent::ConfirmRequest(ConfirmRequest {
+            confirm_id: "one".into(),
+            cmd_id: None,
+            summary: "type".into(),
+            countdown_s: 60.0,
+        });
+        c.visual_confirm = Some(Box::new(|_| panic!("idle")));
+        c.handle(&ask).unwrap();
+        c.visual_action.as_mut().unwrap().arm();
+        c.visual_confirm = Some(Box::new(|_| true));
+        c.handle(&ask).unwrap();
+        assert_eq!(c.visual_action.as_ref().unwrap().remaining, 2);
+        c.visual_confirm = None;
+        c.handle(&ask).unwrap();
+        assert_eq!(c.visual_action.as_ref().unwrap().remaining, 0);
+    }
+
+    #[test]
+    fn interactive_background_requires_budget_and_a_new_frame_after_each_action() {
         use crate::privacy::AxNode;
         use crate::runner::FAKE_TARGET;
 
@@ -826,19 +1271,50 @@ mod tests {
             ..Default::default()
         });
         assert!(c.capture_once().unwrap());
-        let press = serde_json::from_value(json!({
-            "cmd_id": "c1", "line": "press #1", "frame_seq": 1,
-            "mode": "background", "element": {"table": "t1", "n": 1}
-        }))
-        .unwrap();
-        c.interactive_action = Some(false);
-        assert!(c.run(&press).is_err());
-        for expected in 1..=2 {
-            c.interactive_action = Some(true);
-            assert!(c.run(&press).is_ok());
-            assert!(c.run(&press).is_err());
-            assert_eq!(handles.acted.borrow().len(), expected);
+        let press = |seq, table: &str| {
+            serde_json::from_value(json!({
+                "cmd_id": format!("c{seq}"), "line": "press #1", "frame_seq": seq,
+                "mode": "background", "element": {"table": table, "n": 1}
+            }))
+            .unwrap()
+        };
+        c.interactive_action = Some(ActionBudget::new(1));
+        assert!(c.run(&press(1, "t1")).is_err());
+        c.interactive_action.as_mut().unwrap().arm();
+        assert!(c.run(&press(1, "t1")).is_ok());
+        assert!(c.capture_once().unwrap());
+        assert!(c.run(&press(2, "t2")).is_err());
+        assert_eq!(handles.acted.borrow().len(), 1);
+
+        c.close_request();
+        c.interactive_action = Some(ActionBudget::new(2));
+        assert!(c.capture_once().unwrap());
+        c.interactive_action.as_mut().unwrap().arm();
+        assert!(c.run(&press(2, "t2")).is_err());
+        assert!(c.run(&press(3, "t3")).is_ok());
+        assert!(c.run(&press(3, "t3")).is_err());
+        assert!(c.capture_once().unwrap());
+        assert!(c.run(&press(3, "t4")).is_err());
+        assert!(c.run(&press(4, "t3")).is_err());
+        assert!(c.run(&press(4, "t4")).is_ok());
+        assert!(c.capture_once().unwrap());
+        assert!(c.run(&press(5, "t5")).is_err());
+        assert_eq!(handles.acted.borrow().len(), 3);
+
+        struct LostReply(Vec<AxNode>);
+        impl crate::backend::Accessibility for LostReply {
+            fn tree(&mut self, _: TargetBinding, _: [f64; 4], _: [u32; 2]) -> Result<Vec<AxNode>, String> {
+                Ok(self.0.clone())
+            }
+            fn act(&mut self, _: TargetBinding, _: &AxElement, _: &AxAction) -> Result<&'static str, String> {
+                Err("lost reply".into())
+            }
         }
+        c.b.ax = Box::new(LostReply(handles.tree.borrow().clone()));
+        c.interactive_action.as_mut().unwrap().arm();
+        assert_eq!(c.run(&press(5, "t5")).unwrap_err(), "lost reply");
+        assert!(c.capture_once().unwrap());
+        assert!(c.run(&press(6, "t6")).unwrap_err().contains("limit reached"));
     }
 
     #[test]

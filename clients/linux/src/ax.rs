@@ -14,22 +14,38 @@ pub struct AtspiAx<S: Source> {
     /// Objects behind the last tree read (the session re-reads right before acting).
     listed: Vec<Listed>,
     last_target: Option<TargetBinding>,
+    window: Option<atspi::ObjRef>,
 }
 
 impl<S: Source> AtspiAx<S> {
+    pub fn select_window(&mut self, target: TargetBinding, title: &str) -> Result<(), String> {
+        self.window = Some(atspi::select_window(&mut self.src, target, self.probe.as_ref(), title)?);
+        self.last_target = None;
+        Ok(())
+    }
+
     pub fn new(src: S, probe: Box<dyn ProcessProbe>) -> Self {
         AtspiAx {
             src,
             probe,
             listed: Vec::new(),
             last_target: None,
+            window: None,
         }
     }
 }
 
 impl<S: Source> Accessibility for AtspiAx<S> {
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
-        let (roots, listed) = atspi::read_tree(&mut self.src, target, self.probe.as_ref(), region, frame)?;
+        self.last_target = None;
+        let (roots, listed) = atspi::read_scoped_tree(
+            &mut self.src,
+            target,
+            self.probe.as_ref(),
+            region,
+            frame,
+            self.window.as_ref(),
+        )?;
         self.listed = listed;
         self.last_target = Some(target);
         Ok(roots)
@@ -64,6 +80,68 @@ mod tests {
     use crate::atspi::tests::{Alive, FakeBus, obj};
     use freefall_client_core::privacy::element_table;
     use std::collections::HashMap;
+
+    #[test]
+    fn window_selection_pins_one_tree_even_after_rename_and_refuses_replacement() {
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let mut bus = FakeBus::fixture();
+        let root = obj(":1.5", "/org/a11y/atspi/accessible/root");
+        let first = obj(":1.5", "/w");
+        let second = obj(":1.5", "/second");
+        let secret = obj(":1.5", "/sibling-text");
+        bus.nodes.get_mut(&root).unwrap().1.push(second.clone());
+        bus.add(
+            second.clone(),
+            "frame",
+            23,
+            "Freefall Fixture",
+            [100, 100, 400, 300],
+            vec![secret.clone()],
+            None,
+        );
+        bus.add(
+            secret.clone(),
+            "text",
+            61,
+            "Private",
+            [110, 110, 200, 24],
+            vec![],
+            Some("sibling text"),
+        );
+        let mut ax = AtspiAx::new(bus, Box::new(Alive(HashMap::from([(10, 7)]))));
+        assert!(ax.select_window(target, "Freefall Fixture").is_err());
+        assert!(ax.select_window(target, "Missing").is_err());
+        ax.src.nodes.get_mut(&second).unwrap().0.name = "Sibling".into();
+        assert!(
+            ax.select_window(TargetBinding { pid: 10, start_time: 8 }, "Freefall Fixture")
+                .is_err()
+        );
+        ax.select_window(target, "Freefall Fixture").unwrap();
+
+        ax.src.nodes.get_mut(&first).unwrap().0.name = "Renamed".into();
+        ax.src.nodes.get_mut(&second).unwrap().0.name = "Freefall Fixture".into();
+        let region = [100.0, 100.0, 400.0, 300.0];
+        let roots = ax.tree(target, region, [400, 300]).unwrap();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].title.as_deref(), Some("Renamed"));
+        assert!(!ax.src.info_reads.contains(&secret));
+        assert!(!ax.src.text_reads.contains(&secret));
+        let (table, _) = element_table(&roots, target, [400, 300]);
+        let go = table.iter().find(|e| e.title.as_deref() == Some("Go")).unwrap();
+        assert_eq!(ax.act(target, go, &AxAction::Press), Ok("ax-press"));
+        let mut sibling = table
+            .iter()
+            .find(|e| e.title.as_deref() == Some("Name"))
+            .unwrap()
+            .clone();
+        sibling.title = Some("Private".into());
+        assert!(ax.act(target, &sibling, &AxAction::Focus).is_err());
+
+        ax.src.nodes.get_mut(&root).unwrap().1.retain(|o| o != &first);
+        assert!(ax.tree(target, region, [400, 300]).is_err());
+        assert!(ax.act(target, go, &AxAction::Press).is_err());
+        assert_eq!(ax.src.acted, vec![("press".into(), obj(":1.5", "/go"))]);
+    }
 
     #[test]
     fn acts_on_the_listed_object_and_refuses_stale_ones() {

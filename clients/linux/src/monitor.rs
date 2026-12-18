@@ -50,7 +50,8 @@ pub fn is_xtest_device(name: &str) -> bool {
 
 /// Shortcut id bound through the GlobalShortcuts portal.
 pub const STOP_SHORTCUT_ID: &str = "freefall-stop";
-pub const STOP_SHORTCUT_TRIGGER: &str = "LOGO+Escape";
+// Plasma already uses Meta+Esc for System Monitor.
+pub const STOP_SHORTCUT_TRIGGER: &str = "LOGO+SHIFT+Escape";
 
 /// What the OS side sends to the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,7 +75,11 @@ pub fn bound_trigger(shortcuts: &[(String, String)]) -> Result<String, String> {
         .iter()
         .find(|(id, trigger)| id == STOP_SHORTCUT_ID && !trigger.trim().is_empty())
         .map(|(_, trigger)| trigger.trim().to_string())
-        .ok_or_else(|| "the compositor bound no keys to the stop shortcut".into())
+        .ok_or_else(|| {
+            "the compositor bound no keys to the stop shortcut. Assign an unused combination to \
+             Stop Freefall in system keyboard shortcuts and retry"
+                .into()
+        })
 }
 
 /// The app id Freefall registers with the portal before binding the stop

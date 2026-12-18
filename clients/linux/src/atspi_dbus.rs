@@ -163,7 +163,10 @@ impl Source for DbusSource {
     }
 
     fn text(&mut self, o: &ObjRef, max: i32) -> Option<String> {
-        self.call(&o.bus, &o.path, TEXT, "GetText", &(0i32, max)).ok()
+        // Firefox returns an empty string if endOffset exceeds CharacterCount.
+        let count: i32 = self.prop(&o.bus, &o.path, TEXT, "CharacterCount").unwrap_or(max);
+        self.call(&o.bus, &o.path, TEXT, "GetText", &(0i32, count.clamp(0, max)))
+            .ok()
     }
 
     fn do_action(&mut self, o: &ObjRef, preferred: &[&str]) -> Result<(), String> {

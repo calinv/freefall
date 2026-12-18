@@ -22,6 +22,7 @@ pub const SOURCE_WINDOW: u32 = 2;
 /// RemoteDesktop device types.
 pub const DEVICE_KEYBOARD: u32 = 1;
 pub const DEVICE_POINTER: u32 = 2;
+pub const CURSOR_HIDDEN: u32 = 1;
 /// ScreenCast cursor mode: drawn into the frames (so the model sees it).
 pub const CURSOR_EMBEDDED: u32 = 2;
 /// How long a started stream may take to deliver its first frame.
@@ -71,6 +72,46 @@ impl Stream {
             _ => frame?.map(f64::from),
         };
         (w > 0.0 && h > 0.0).then_some([x as f64, y as f64, w, h])
+    }
+}
+
+/// The one area authorized in Freefall Desktop, in global logical points.
+#[derive(Clone, Copy, Debug)]
+pub struct DesktopSelection {
+    pub region: [f64; 4],
+    /// KDE RemoteDesktop combines outputs into a workspace stream when
+    /// multiple=false. Ask for separate nodes to isolate one of several outputs.
+    pub separate_outputs: bool,
+}
+
+impl DesktopSelection {
+    /// Resolve by geometry before opening PipeWire. Never fall back to the
+    /// first node or to cropping a stream containing other monitors.
+    pub fn select_stream(self, streams: &[Stream]) -> Result<Stream, String> {
+        let [x, y, w, h] = self.region;
+        let mismatch = || {
+            format!("KDE nu a oferit o sursă unică pentru {w} × {h} la ({x}, {y}). Actualizează lista monitoarelor.")
+        };
+        if !self.separate_outputs && streams.len() != 1 {
+            return Err(mismatch());
+        }
+        let mut matches = streams.iter().filter(|s| {
+            s.source_type.is_none_or(|t| t == SOURCE_MONITOR)
+                && (!self.separate_outputs || s.position.is_some())
+                && s.bounds(None) == Some(self.region)
+        });
+        let Some(selected) = matches.next() else {
+            return Err(mismatch());
+        };
+        if matches.next().is_some()
+            || streams.iter().any(|other| {
+                !std::ptr::eq(other, selected)
+                    && (other.node == selected.node || (selected.serial.is_some() && other.serial == selected.serial))
+            })
+        {
+            return Err(mismatch());
+        }
+        Ok(selected.clone())
     }
 }
 
@@ -175,6 +216,105 @@ pub fn wait_for_first_frame(ready: &mpsc::Receiver<Result<(), String>>, timeout:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SECOND: DesktopSelection = DesktopSelection {
+        region: [2048., 0., 1920., 1080.],
+        separate_outputs: true,
+    };
+    fn output(node: u32, position: [i32; 2], size: [i32; 2]) -> Stream {
+        Stream {
+            node,
+            position: Some(position),
+            size: Some(size),
+            source_type: Some(SOURCE_MONITOR),
+            serial: Some(100 + u64::from(node)),
+        }
+    }
+
+    #[test]
+    fn selects_only_the_requested_monitor_and_its_pipewire_identity_in_either_order() {
+        let a = output(7, [0, 0], [2048, 1280]);
+        let b = output(12, [2048, 0], [1920, 1080]);
+        for streams in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()], vec![b.clone()]] {
+            assert_eq!(SECOND.select_stream(&streams).unwrap(), b);
+        }
+        let left = DesktopSelection {
+            region: [-1920., -50., 1920., 1080.],
+            ..SECOND
+        };
+        let same_size = output(42, [-1920, -50], [1920, 1080]);
+        assert_eq!(left.select_stream(&[b, same_size.clone()]).unwrap(), same_size);
+    }
+
+    #[test]
+    fn combined_workspace_requires_explicit_selection() {
+        let all = DesktopSelection {
+            region: [0., 0., 3968., 1280.],
+            separate_outputs: false,
+        };
+        let mut workspace = output(8, [0, 0], [3968, 1280]);
+        workspace.position = None;
+        assert!(all.select_stream(std::slice::from_ref(&workspace)).is_ok());
+        assert!(SECOND.select_stream(std::slice::from_ref(&workspace)).is_err());
+        let first = output(9, [0, 0], [2048, 1280]);
+        assert!(all.select_stream(&[workspace, first.clone()]).is_err());
+        assert!(SECOND.select_stream(&[first]).is_err());
+    }
+
+    #[test]
+    fn never_guess_when_monitor_identity_is_ambiguous_or_missing() {
+        let b = output(12, [2048, 0], [1920, 1080]);
+        assert!(SECOND.select_stream(&[]).is_err());
+        for other in [
+            output(13, [2048, 0], [1920, 1080]),
+            output(12, [0, 0], [2048, 1280]),
+            Stream {
+                serial: b.serial,
+                ..output(13, [0, 0], [2048, 1280])
+            },
+        ] {
+            assert!(SECOND.select_stream(&[b.clone(), other]).is_err());
+        }
+        for bad in [
+            Stream {
+                source_type: Some(SOURCE_WINDOW),
+                ..b.clone()
+            },
+            Stream {
+                position: None,
+                ..b.clone()
+            },
+            Stream {
+                size: None,
+                ..b.clone()
+            },
+            Stream {
+                size: Some([0, 0]),
+                ..b.clone()
+            },
+            Stream {
+                position: Some([0, 0]),
+                ..b
+            },
+        ] {
+            assert!(SECOND.select_stream(&[bad]).is_err());
+        }
+    }
+
+    #[test]
+    fn only_a_single_source_at_the_origin_can_omit_position() {
+        let mut selection = DesktopSelection {
+            region: [0., 0., 2048., 1280.],
+            separate_outputs: false,
+        };
+        let stream = Stream {
+            size: Some([2048, 1280]),
+            ..Default::default()
+        };
+        assert!(selection.select_stream(std::slice::from_ref(&stream)).is_ok());
+        selection.separate_outputs = true;
+        assert!(selection.select_stream(&[stream]).is_err());
+    }
 
     fn node(id: u32, serial: Option<u64>) -> RemoteNode {
         RemoteNode { id, serial }

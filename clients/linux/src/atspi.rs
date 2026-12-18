@@ -32,7 +32,7 @@ pub fn role(name: &str) -> (&'static str, bool) {
         "radio button" => ("radio", false),
         "combo box" => ("combobox", false),
         "slider" | "spin button" => ("slider", false),
-        "label" | "static" | "paragraph" | "heading" | "caption" => ("text", false),
+        "label" | "static" | "paragraph" | "heading" | "caption" | "status bar" | "statusbar" => ("text", false),
         "image" | "icon" => ("image", false),
         "frame" | "window" | "dialog" => ("window", false),
         _ => ("group", false),
@@ -247,6 +247,36 @@ pub fn target_apps(
     Ok(out)
 }
 
+/// Pin the unique showing top-level to its bus and object path. Later
+/// caption changes must neither drop this window nor select its sibling.
+pub fn select_window(
+    src: &mut dyn Source,
+    target: TargetBinding,
+    probe: &dyn ProcessProbe,
+    title: &str,
+) -> Result<ObjRef, String> {
+    let mut selected = None;
+    for app in target_apps(src, target, probe)? {
+        for child in src.children(&app)? {
+            if child.bus != app.bus {
+                continue;
+            }
+            let info = src.info(&child)?;
+            if role(&info.role_name).0 == "window"
+                && !info.secure()
+                && info.name == title
+                && has_state(&info.states, state::SHOWING)
+            {
+                if selected.is_some() {
+                    return Err("multiple accessible windows have the selected title".into());
+                }
+                selected = Some(child);
+            }
+        }
+    }
+    selected.ok_or_else(|| "no showing AT-SPI window matches the selected title".into())
+}
+
 struct Walk<'a> {
     src: &'a mut dyn Source,
     target: TargetBinding,
@@ -255,6 +285,7 @@ struct Walk<'a> {
     buses: HashMap<String, bool>,
     region: [f64; 4],
     frame: [u32; 2],
+    scoped: bool,
     nodes: usize,
     listed: Vec<Listed>,
 }
@@ -284,6 +315,9 @@ impl Walk<'_> {
         if depth > 0 && !has_state(&info.states, state::SHOWING) {
             return None;
         }
+        if depth == 1 && self.scoped && (role(&info.role_name).0 != "window" || info.secure()) {
+            return None;
+        }
         let secure = info.secure();
         let rect = info
             .extents
@@ -296,7 +330,10 @@ impl Walk<'_> {
         };
         let (norm, _) = role(&role_name);
         // Password text: no Text call, no children, never listed.
-        let text = if !secure && matches!(norm, "field" | "terminal") && info.has("Text") {
+        // Firefox exposes <output> and some paragraphs as unnamed nodes
+        // with their displayed contents on the Text interface.
+        let read_text = matches!(norm, "field" | "terminal") || (norm == "text" && info.name.is_empty());
+        let text = if !secure && read_text && info.has("Text") {
             self.src.text(obj, MAX_TEXT)
         } else {
             None
@@ -343,6 +380,17 @@ pub fn read_tree(
     region: [f64; 4],
     frame: [u32; 2],
 ) -> Result<(Vec<AxNode>, Vec<Listed>), String> {
+    read_scoped_tree(src, target, probe, region, frame, None)
+}
+
+pub(crate) fn read_scoped_tree(
+    src: &mut dyn Source,
+    target: TargetBinding,
+    probe: &dyn ProcessProbe,
+    region: [f64; 4],
+    frame: [u32; 2],
+    window: Option<&ObjRef>,
+) -> Result<(Vec<AxNode>, Vec<Listed>), String> {
     let apps = target_apps(src, target, probe)?;
     let buses = apps.iter().map(|a| (a.bus.clone(), true)).collect();
     let mut w = Walk {
@@ -352,13 +400,23 @@ pub fn read_tree(
         buses,
         region,
         frame,
+        scoped: window.is_some(),
         nodes: 0,
         listed: Vec::new(),
     };
     let mut roots = Vec::new();
-    for app in &apps {
-        if let Some(a) = w.node(app, 0) {
-            roots.push(to_ax(&a, target));
+    if let Some(window) = window {
+        let app = apps.iter().find(|app| app.bus == window.bus).ok_or("stale_target")?;
+        if !w.src.children(app)?.contains(window) {
+            return Err("stale_target".into());
+        }
+        let a = w.node(window, 1).ok_or("stale_target")?;
+        roots.push(to_ax(&a, target));
+    } else {
+        for app in &apps {
+            if let Some(a) = w.node(app, 0) {
+                roots.push(to_ax(&a, target));
+            }
         }
     }
     Ok((roots, w.listed))
@@ -724,6 +782,31 @@ pub mod tests {
         fn start_time(&self, pid: u32) -> Option<u64> {
             self.0.get(&pid).copied()
         }
+    }
+
+    #[test]
+    fn unnamed_status_exposes_its_visible_text() {
+        let mut bus = FakeBus::fixture();
+        let status = obj(":1.5", "/status");
+        bus.add(
+            status.clone(),
+            "statusbar",
+            54,
+            "",
+            [110, 190, 100, 24],
+            vec![],
+            Some("Valoare 1"),
+        );
+        bus.nodes.get_mut(&obj(":1.5", "/w")).unwrap().1.push(status);
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7)]));
+        let (roots, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600]).unwrap();
+        let (table, _) = freefall_client_core::privacy::element_table(&roots, target, [800, 600]);
+        assert!(
+            table
+                .iter()
+                .any(|e| e.role == "text" && e.value.as_deref() == Some("Valoare 1"))
+        );
     }
 
     #[test]

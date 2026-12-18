@@ -36,6 +36,39 @@ pub struct Args {
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
+    parse_options(args, Entry::Headless).map(|(args, _)| args)
+}
+
+/// The Linux interactive entry point also accepts a per-request action limit.
+pub fn parse_interactive_args(args: &[String]) -> Result<(Args, u8), String> {
+    let (a, limit) = parse_options(args, Entry::Interactive)?;
+    check_interactive(&a)?;
+    Ok((a, limit))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Entry {
+    Headless,
+    Interactive,
+    Visual,
+}
+
+/// Only the Linux --interactive-visual entry point uses this parser.
+/// Parsing alone never grants control.
+pub fn parse_visual_args(args: &[String]) -> Result<(Args, u8), String> {
+    parse_options(args, Entry::Visual)
+}
+
+fn check_visual(a: &Args) -> Result<(), String> {
+    if a.mode != Mode::Drive || a.fake || a.yes || a.private.is_some() || a.text.is_some() {
+        return Err("--interactive-visual requires --mode drive without --fake, --yes, --private or --text".into());
+    }
+    crate::transport::loopback_addr(&a.brain)?;
+    Ok(())
+}
+
+fn parse_options(args: &[String], entry: Entry) -> Result<(Args, u8), String> {
+    let mut limit = None;
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
         text: None,
@@ -54,21 +87,22 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
+            "--max-actions" if entry != Entry::Headless => {
+                if limit.is_some() {
+                    return Err("--max-actions may only be specified once".into());
+                }
+                limit = Some(value()?.parse::<u8>().map_err(|_| "--max-actions must be 1 to 12")?);
+            }
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
+    if entry == Entry::Visual {
+        check_visual(&a)?;
+    } else if a.mode == Mode::Drive {
+        // Headless clients, including Windows, have no Drive consent flow.
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
@@ -79,7 +113,19 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
     }
-    Ok(a)
+    if limit.is_some() && a.mode != Mode::Background && entry != Entry::Visual {
+        return Err("--max-actions requires interactive background with --private APP".into());
+    }
+    let limit = limit.unwrap_or(if entry == Entry::Visual { 6 } else { 1 });
+    check_limit(&a, limit)?;
+    Ok((a, limit))
+}
+
+fn check_limit(a: &Args, limit: u8) -> Result<(), String> {
+    if !(1..=12).contains(&limit) || (!matches!(a.mode, Mode::Background | Mode::Drive) && limit != 1) {
+        return Err("--max-actions must be 1 to 12 in interactive background or visual mode".into());
+    }
+    Ok(())
 }
 
 pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
@@ -205,7 +251,7 @@ pub fn run_with_output(
     hooks: RunHooks,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
-    let mut c = connect(client_name, a, backends, hooks, &mut output, a.text.is_some())?;
+    let mut c = connect(client_name, a, backends, hooks, &mut output, a.text.is_some(), None)?;
     if let Some(text) = &a.text {
         run_task(&mut c, a.seconds, text, &mut output)?;
     }
@@ -225,36 +271,133 @@ pub fn check_interactive(a: &Args) -> Result<(), String> {
 
 /// Keep the same capture scope, recipients and connection until EOF or stop.
 /// The caller waits for the next request while polling the stop monitor.
+/// The second argument to `next` says whether the previous task stopped.
 pub fn run_interactive(
     client_name: &str,
     a: &Args,
+    max_actions: u8,
     backends: Backends,
     hooks: RunHooks,
     mut output: impl FnMut(String),
-    mut next: impl FnMut(&mut Client<WsTransport>) -> Result<Option<String>, String>,
+    next: impl FnMut(&mut Client<WsTransport>, bool) -> Result<Option<String>, String>,
 ) -> Result<(), String> {
     check_interactive(a)?;
-    let mut c = connect(client_name, a, backends, hooks, &mut output, true)?;
-    if a.mode == Mode::Background {
-        c.interactive_action = Some(false);
+    check_limit(a, max_actions)?;
+    let actions = (a.mode == Mode::Background).then_some(Actions::Elements(max_actions));
+    let c = connect(client_name, a, backends, hooks, &mut output, true, actions)?;
+    requests(c, a.seconds, output, next)
+}
+
+enum Actions {
+    Elements(u8),
+    Visual(u8),
+}
+
+/// Consent questions must use the controlling terminal. Stdin is a command pipe.
+pub fn ask_tty(question: &str) -> Option<String> {
+    use std::io::{BufRead, BufReader, Write};
+    let mut tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .ok()?;
+    tty.write_all(question.as_bytes()).ok()?;
+    let mut line = String::new();
+    (BufReader::new(tty).read_line(&mut line).ok()? > 0).then_some(line)
+}
+
+fn confirm_visual(limit: u8, ask: impl FnOnce(&str) -> Option<String>) -> Result<(), String> {
+    let question = format!(
+        "Freefall will share the entire selected monitor (display 1 on X11). \
+         It can move the pointer, change focus and use the keyboard in any focused window, \
+         including on another monitor. Each request allows up to {limit} actions until this session ends. \
+         Stop with Esc twice on X11 or the stop shortcut you confirm on Wayland.\n\
+         Type CONTROL to allow this session, or press Enter to cancel: "
+    );
+    if ask(&question).as_deref().map(str::trim_end) != Some("CONTROL") {
+        return Err("visual control requires fresh CONTROL approval".into());
     }
+    Ok(())
+}
+
+/// Prompt before even opening a RemoteDesktop portal or initializing input.
+/// The recipient gate remains a separate check before the first capture.
+pub fn run_visual(
+    client_name: &str,
+    a: &Args,
+    max_actions: u8,
+    prepare: impl FnOnce() -> Result<(Backends, RunHooks), String>,
+    output: impl FnMut(String),
+    next: impl FnMut(&mut Client<WsTransport>, bool) -> Result<Option<String>, String>,
+) -> Result<(), String> {
+    let token = owner::from_env(&a.brain).unwrap_or_default();
+    run_visual_ui(client_name, a, max_actions, token, ask_tty, prepare, output, next)
+}
+
+/// The UI must launch its own local brain with a fresh token, provide the
+/// recipient gate in prepare, and obtain CONTROL separately for every session.
+#[allow(clippy::too_many_arguments)]
+pub fn run_visual_ui(
+    client_name: &str,
+    a: &Args,
+    max_actions: u8,
+    owner_token: String,
+    ask: impl FnOnce(&str) -> Option<String>,
+    prepare: impl FnOnce() -> Result<(Backends, RunHooks), String>,
+    mut output: impl FnMut(String),
+    next: impl FnMut(&mut Client<WsTransport>, bool) -> Result<Option<String>, String>,
+) -> Result<(), String> {
+    if !cfg!(target_os = "linux") {
+        return Err("visual control is available only on Linux".into());
+    }
+    check_visual(a)?;
+    check_limit(a, max_actions)?;
+    if owner_token.trim().len() < 32 {
+        return Err("visual control requires a local brain started by this launcher".into());
+    }
+    confirm_visual(max_actions, ask)?;
+    let (backends, mut hooks) = prepare()?;
+    hooks.owner_token = Some(owner_token);
+    let c = connect(
+        client_name,
+        a,
+        backends,
+        hooks,
+        &mut output,
+        true,
+        Some(Actions::Visual(max_actions)),
+    )?;
+    requests(c, a.seconds, output, next)
+}
+
+fn requests(
+    mut c: Client<WsTransport>,
+    seconds: u64,
+    mut output: impl FnMut(String),
+    mut next: impl FnMut(&mut Client<WsTransport>, bool) -> Result<Option<String>, String>,
+) -> Result<(), String> {
+    let mut last_result = Ok(());
     while !c.stopped() {
-        let Some(text) = next(&mut c)? else { break };
+        let Some(text) = next(&mut c, last_result.is_err())? else {
+            break;
+        };
         c.poll_user()?;
         if c.stopped() {
             break;
         }
         // A terminal task refusal ends this request. A new action still
         // requires a new input line. Transport errors and timeouts are fatal.
-        match run_task(&mut c, a.seconds, &text, &mut output) {
+        last_result = run_task(&mut c, seconds, &text, &mut output);
+        match &last_result {
             Err(e) if e == TASK_STOPPED => output(format!("{e}; waiting for a new request")),
-            result => result?,
+            Err(_) => return last_result,
+            Ok(()) => {}
         }
         c.results.clear();
         c.said.clear();
         c.labels.clear();
     }
-    Ok(())
+    last_result
 }
 
 fn connect(
@@ -264,6 +407,7 @@ fn connect(
     mut hooks: RunHooks,
     mut output: impl FnMut(String),
     will_capture: bool,
+    actions: Option<Actions>,
 ) -> Result<Client<WsTransport>, String> {
     // Don't submit a task the client would abandon at once.
     if will_capture && a.seconds == 0 {
@@ -274,6 +418,12 @@ fn connect(
     // (Session::start fails otherwise); any other brain is named unverified.
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
+    if a.mode == Mode::Drive {
+        if !matches!(actions, Some(Actions::Visual(_))) || !verified || hooks.consent.is_none() {
+            return Err("drive requires visual control consent and a verified local brain".into());
+        }
+        cfg.drive_consent = true;
+    }
     cfg.mode = a.mode;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
@@ -297,6 +447,20 @@ fn connect(
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
+    if let Some(Actions::Visual(limit)) = actions {
+        if created.visual_actions != Some(true) {
+            return Err(
+                "This brain does not support visual control. Restart it with the updated Freefall server.".into(),
+            );
+        }
+        c.visual_action = Some(crate::session::ActionBudget::new(limit));
+    }
+    if let Some(Actions::Elements(limit)) = actions {
+        if created.element_actions != Some(true) {
+            return Err("This brain does not support verified interactive actions. Restart it with the updated Freefall server.".into());
+        }
+        c.interactive_action = Some(crate::session::ActionBudget::new(limit));
+    }
     output(format!("session {} with {}", created.session, created.brain));
     if verified {
         output("brain verified: it is the brain this launch started".into());
@@ -335,20 +499,24 @@ fn run_task(
     if !sent {
         // A refused first capture (Private-mode plan or guard) used to leave
         // no trace: the run exited 0 with nothing on screen (#793).
+        if c.visual_action.is_some() {
+            return Err("no fresh frame from the selected monitor; stopping without acting".into());
+        }
         if c.interactive_action.is_some() {
             return Err("no fresh frame from the target app; stopping without acting".into());
         }
         output("first capture sent no frame".into());
     }
     c.send_text(text)?;
-    if let Some(allowed) = &mut c.interactive_action {
-        *allowed = true;
+    if let Some(allowed) = c.interactive_action.as_mut().or(c.visual_action.as_mut()) {
+        allowed.arm();
     }
     let start = Instant::now();
-    let outcome = wait_for_task(c, Duration::from_secs(seconds), || start.elapsed());
-    if let Some(allowed) = &mut c.interactive_action {
-        *allowed = false;
+    if let Some(budget) = &mut c.visual_action {
+        budget.deadline = start.checked_add(Duration::from_secs(seconds));
     }
+    let outcome = wait_for_task(c, Duration::from_secs(seconds), || start.elapsed());
+    c.close_request();
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -442,6 +610,11 @@ fn wait_for_task<T: Transport>(
             // The brain refused the request before any task existed: no task
             // will ever end, so stop now with its words instead of waiting
             // out --seconds and saying "timed out".
+            Some(BrainEvent::Error(e))
+                if (c.interactive_action.is_some() || c.visual_action.is_some()) && e.code == "bad_event" =>
+            {
+                return Err(e.message);
+            }
             Some(BrainEvent::Error(e)) if REFUSED_REQUEST.contains(&e.code.as_str()) => return Err(e.message),
             _ => {}
         }
@@ -601,7 +774,10 @@ mod tests {
     struct Received {
         frames: usize,
         kinds: Vec<String>,
+        requests: Vec<serde_json::Value>,
     }
+
+    const TEST_OWNER: &str = "local brain test token for visual sessions";
 
     /// A WebSocket brain on a free loopback port that answers
     /// `session.created` with `created` and ends any task at once.
@@ -618,6 +794,7 @@ mod tests {
             let mut got = Received {
                 frames: 0,
                 kinds: Vec::new(),
+                requests: Vec::new(),
             };
             while let Ok(msg) = ws.read() {
                 match msg {
@@ -626,9 +803,23 @@ mod tests {
                         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
                         let kind = v["type"].as_str().unwrap_or_default().to_string();
                         let reply = match kind.as_str() {
-                            ev::SESSION_CREATE => Some(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created)),
+                            ev::SESSION_CREATE => {
+                                let mut response = created.clone();
+                                if let Some(nonce) = v["data"]["owner_nonce"].as_str() {
+                                    assert_eq!(v["data"]["drive_consent"], true);
+                                    response["owner_proof"] =
+                                        owner::proof(TEST_OWNER, owner::Role::Brain, nonce).into();
+                                }
+                                Some(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &response))
+                            }
                             ev::INPUT_TEXT_APPEND => {
-                                let task = serde_json::json!({"task_id": 1, "state": "done", "title": "t"});
+                                let state = if v["data"]["text"] == "refused" {
+                                    "stopped"
+                                } else {
+                                    "done"
+                                };
+                                got.requests.push(v["data"].clone());
+                                let task = serde_json::json!({"task_id": 1, "state": state, "title": "t"});
                                 Some(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, 2, &task))
                             }
                             _ => None,
@@ -685,6 +876,251 @@ mod tests {
     }
 
     #[test]
+    fn visual_control_has_a_distinct_entry_point_and_a_bounded_budget() {
+        let drive = s(&["--mode", "drive"]);
+        assert!(parse_args(&drive).is_err());
+        assert!(parse_interactive_args(&drive).is_err());
+        assert!(parse_visual_args(&[]).is_err());
+        let (a, limit) = parse_visual_args(&drive).unwrap();
+        assert_eq!(limit, 6);
+        assert!(check_interactive(&a).is_err());
+        assert!(
+            run("test", &a, fakes::backends(None).0)
+                .unwrap_err()
+                .contains("consent")
+        );
+        for bad in [
+            s(&["--fake"]),
+            s(&["--yes"]),
+            s(&["--text", "act"]),
+            s(&["--private", "pid:123"]),
+            s(&["--brain", "ws://192.0.2.1:8765/v1/session"]),
+            s(&["--max-actions", "0"]),
+            s(&["--max-actions", "13"]),
+            s(&["--max-actions", "2", "--max-actions", "3"]),
+        ] {
+            assert!(parse_visual_args(&[drive.clone(), bad].concat()).is_err());
+        }
+        for n in [1, 12] {
+            let args = [drive.clone(), s(&["--max-actions", &n.to_string()])].concat();
+            assert_eq!(parse_visual_args(&args).unwrap().1, n);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn visual_ui_requires_a_token_and_fresh_consent_before_opening_backends() {
+        let (a, limit) = parse_visual_args(&s(&["--mode", "drive"])).unwrap();
+        for token in [String::new(), owner::random_hex().unwrap()] {
+            let valid = !token.is_empty();
+            let err = run_visual_ui(
+                "test",
+                &a,
+                limit,
+                token,
+                |_| {
+                    assert!(valid);
+                    None
+                },
+                || panic!("no approval"),
+                |_| {},
+                |_, _| unreachable!(),
+            )
+            .unwrap_err();
+            assert!(err.contains(if valid { "CONTROL" } else { "local brain" }));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn visual_ui_proves_the_explicit_token_before_recipient_consent_and_capture() {
+        for valid in [false, true] {
+            let mut hello = anthropic_brain();
+            hello["visual_actions"] = true.into();
+            let (url, brain) = stub_brain(hello);
+            let (a, limit) = parse_visual_args(&s(&["--brain", &url, "--mode", "drive"])).unwrap();
+            let mut requests = ["check"].into_iter();
+            let hooks = RunHooks {
+                owner_token: Some(TEST_OWNER.into()),
+                consent: Some(consent::Gate::new(
+                    None,
+                    false,
+                    Box::new(move |_| {
+                        assert!(valid, "recipient prompt before verification");
+                        Some("yes".into())
+                    }),
+                )),
+                ..RunHooks::fake()
+            };
+            let result = run_visual_ui(
+                "test",
+                &a,
+                limit,
+                if valid {
+                    TEST_OWNER.into()
+                } else {
+                    owner::random_hex().unwrap()
+                },
+                |_| Some("CONTROL".into()),
+                || Ok((fakes::backends(None).0, hooks)),
+                |_| {},
+                |_, _| Ok(requests.next().map(String::from)),
+            );
+            let got = brain.join().unwrap();
+            if valid {
+                result.unwrap();
+                assert_eq!(got.frames, 1);
+            } else {
+                assert_eq!(result.unwrap_err(), crate::session::NOT_OURS);
+                assert_eq!(got.frames, 0);
+                assert!(got.requests.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn visual_consent_must_be_explicit_every_session() {
+        confirm_visual(6, |prompt| {
+            for word in ["monitor", "pointer", "focus", "keyboard", "6 actions", "CONTROL"] {
+                assert!(prompt.contains(word));
+            }
+            Some("CONTROL\n".into())
+        })
+        .unwrap();
+        for answer in [
+            None,
+            Some(""),
+            Some("yes"),
+            Some("control"),
+            Some("CONTROL another command"),
+        ] {
+            assert!(confirm_visual(6, |_| answer.map(String::from)).is_err());
+        }
+    }
+
+    #[test]
+    fn interactive_limit_is_explicit_and_private_background_only() {
+        let args = s(&["--mode", "background", "--private", "App"]);
+        assert_eq!(parse_interactive_args(&args).unwrap().1, 1);
+        for n in ["0", "1", "12", "13", "-1", "abc", "256"] {
+            let option = s(&["--max-actions", n]);
+            let full = [args.clone(), option.clone()].concat();
+            assert!(parse_args(&full).is_err());
+            assert!(parse_interactive_args(&option).is_err());
+            assert_eq!(parse_interactive_args(&full).is_ok(), matches!(n, "1" | "12"));
+        }
+        assert!(parse_interactive_args(&s(&["--mode", "background", "--max-actions", "2"])).is_err());
+    }
+
+    #[test]
+    fn visual_session_requires_brain_support_before_sharing_and_sends_its_limit() {
+        for supported in [false, true] {
+            let mut hello = anthropic_brain();
+            if supported {
+                hello["visual_actions"] = true.into();
+            }
+            let (url, brain) = stub_brain(hello);
+            let (a, _) = parse_visual_args(&s(&["--brain", &url, "--mode", "drive"])).unwrap();
+            let hooks = RunHooks {
+                owner_token: Some(TEST_OWNER.into()),
+                consent: Some(consent::Gate::new(None, false, Box::new(|_| Some("yes".into())))),
+                ..RunHooks::fake()
+            };
+            let result = connect(
+                "test",
+                &a,
+                fakes::backends(None).0,
+                hooks,
+                |_| {},
+                true,
+                Some(Actions::Visual(4)),
+            );
+            if supported {
+                let mut lines = ["browse", "go"].into_iter();
+                requests(
+                    result.unwrap(),
+                    5,
+                    |_| {},
+                    |c, _| {
+                        let line = lines.next();
+                        if line == Some("browse") {
+                            c.mark_next_visual_browser();
+                        }
+                        Ok(line.map(String::from))
+                    },
+                )
+                .unwrap();
+            } else {
+                assert!(result.err().unwrap().contains("does not support visual control"));
+            }
+            let got = brain.join().unwrap();
+            if supported {
+                assert_eq!(got.requests[0]["visual_browser"], true);
+                assert!(got.requests[1].get("visual_browser").is_none());
+                assert_eq!(got.requests[0]["visual_action_limit"], 4);
+                assert!(got.requests[0].get("element_action_limit").is_none());
+            } else {
+                assert!(got.requests.is_empty());
+                assert_eq!(got.frames, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn interactive_background_rejects_an_older_brain_before_sharing() {
+        let (url, brain) = stub_brain(anthropic_brain());
+        let a = parse_args(&s(&["--brain", &url, "--mode", "background", "--private", "App"])).unwrap();
+        let err = run_interactive(
+            "test",
+            &a,
+            2,
+            fakes::backends(Some(FAKE_TARGET)).0,
+            RunHooks::fake(),
+            |_| {},
+            |_, _| panic!("should never request input"),
+        )
+        .unwrap_err();
+        assert!(err.contains("does not support verified interactive actions"));
+        let got = brain.join().unwrap();
+        assert!(got.requests.is_empty());
+        assert_eq!(got.frames, 0);
+    }
+
+    #[test]
+    fn interactive_background_reports_last_outcome_and_sends_the_limit() {
+        for (limit, requests, expected) in [
+            (1, vec!["refused"], Err(TASK_STOPPED.to_owned())),
+            (3, vec!["refused", "again"], Ok(())),
+        ] {
+            let mut hello = anthropic_brain();
+            hello["element_actions"] = true.into();
+            let (url, brain) = stub_brain(hello);
+            let a = parse_args(&s(&["--brain", &url, "--mode", "background", "--private", "App"])).unwrap();
+            let mut input = requests.iter();
+            let mut stops = Vec::new();
+            let mut lines = Vec::new();
+            let result = run_interactive(
+                "test",
+                &a,
+                limit,
+                fakes::backends(Some(FAKE_TARGET)).0,
+                RunHooks::fake(),
+                |line| lines.push(line),
+                |_, stopped| {
+                    stops.push(stopped);
+                    Ok(input.next().map(|s| s.to_string()))
+                },
+            );
+            assert_eq!(result, expected);
+            assert_eq!(stops, [false, true, false][..=requests.len()]);
+            assert!(lines.iter().any(|s| s.starts_with(TASK_STOPPED)));
+            let got = brain.join().unwrap();
+            assert_eq!(got.requests.len(), requests.len());
+            assert!(got.requests.iter().all(|data| data["element_action_limit"] == limit));
+        }
+    }
+
+    #[test]
     fn interactive_requests_share_one_session_and_capture_again_for_each_task() {
         use crate::protocol::ev;
 
@@ -696,15 +1132,21 @@ mod tests {
         run_interactive(
             "test",
             &a,
+            1,
             fakes::backends(None).0,
             hooks,
             |_| {},
-            |_| Ok(requests.next().map(String::from)),
+            |_, _| Ok(requests.next().map(String::from)),
         )
         .unwrap();
         let got = brain.join().unwrap();
         assert_eq!(asked.borrow().len(), 1);
         assert_eq!(got.frames, 2);
+        assert!(
+            got.requests
+                .iter()
+                .all(|data| data.get("element_action_limit").is_none())
+        );
         let count = |kind: &str| got.kinds.iter().filter(|k| k.as_str() == kind).count();
         assert_eq!(count(ev::SESSION_CREATE), 1);
         assert_eq!(count(ev::INPUT_TEXT_APPEND), 2);

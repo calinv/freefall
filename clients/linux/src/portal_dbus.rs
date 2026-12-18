@@ -52,6 +52,21 @@ impl Portal {
         Ok(Portal { conn, tokens: 0 })
     }
 
+    // Must be the connection's first portal call. Older portals lack the
+    // Registry, so report its error only if the stop shortcut also fails.
+    fn register(&self, app_id: &str) -> Result<(), String> {
+        self.conn
+            .call_method(
+                Some(DESTINATION),
+                OBJECT,
+                Some("org.freedesktop.host.portal.Registry"),
+                "Register",
+                &(app_id, Options::new()),
+            )
+            .map(|_| ())
+            .map_err(e)
+    }
+
     fn token(&mut self) -> String {
         self.tokens += 1;
         format!("freefall_{}_{}", std::process::id(), self.tokens)
@@ -135,9 +150,25 @@ impl Portal {
 
     /// Start a screencast (and, for drive mode, remote input in the same
     /// session). Shows the compositor's picker.
-    pub fn start(mut self, private: bool, remote: bool) -> Result<PortalSession, String> {
+    pub fn start(self, private: bool, remote: bool) -> Result<PortalSession, String> {
+        self.start_session(private, remote, None)
+    }
+
+    pub fn start_desktop(self, selection: portal::DesktopSelection) -> Result<PortalSession, String> {
+        self.start_session(false, true, Some(selection))
+    }
+
+    fn start_session(
+        mut self,
+        private: bool,
+        remote: bool,
+        desktop: Option<portal::DesktopSelection>,
+    ) -> Result<PortalSession, String> {
         const SC: &str = "org.freedesktop.portal.ScreenCast";
         const RD: &str = "org.freedesktop.portal.RemoteDesktop";
+        // Screen sharing and shortcuts use different D-Bus connections.
+        // Identify Freefall in both dialogs even when launched by a terminal.
+        let _ = self.register(&monitor::app_id(std::env::var("FREEFALL_APP_ID").ok()));
         let session = self.create_session(if remote { RD } else { SC })?;
         let handle = ObjectPath::from(&session);
         if remote {
@@ -151,23 +182,60 @@ impl Portal {
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
         o.insert("types", Value::from(portal::source_type(private)));
-        o.insert("multiple", Value::from(false));
-        o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
+        let multiple = desktop.is_some_and(|s| s.separate_outputs);
+        o.insert("multiple", Value::from(multiple));
+        // Desktop drive draws its own debug cursor. Keep text under the pointer readable.
+        let cursor = if desktop.is_some() {
+            portal::CURSOR_HIDDEN
+        } else {
+            portal::CURSOR_EMBEDDED
+        };
+        o.insert("cursor_mode", Value::from(cursor));
         if self.request(SC, "SelectSources", &token, &(&handle, o)).is_err() {
-            // Some backends do not offer an embedded cursor: ask without it.
+            // Retry without the option (the portal defaults to a hidden cursor).
             let token = self.token();
             let mut o = Options::new();
             o.insert("handle_token", Value::from(token.as_str()));
             o.insert("types", Value::from(portal::source_type(private)));
-            o.insert("multiple", Value::from(false));
+            o.insert("multiple", Value::from(multiple));
             self.request(SC, "SelectSources", &token, &(&handle, o))?;
         }
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
         let results = self.request(if remote { RD } else { SC }, "Start", &token, &(&handle, "", o))?;
-        let streams = results.get("streams").map(|v| parse_streams(v)).unwrap_or_default();
-        let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
+        let streams = results
+            .get("streams")
+            .map(|v| parse_streams(v, desktop.is_some()))
+            .unwrap_or_default();
+        let stream = if let Some(selection) = desktop {
+            let selected = selection.select_stream(&streams).inspect_err(|_| {
+                let sources: Vec<_> = streams.iter().map(|s| (s.position, s.size, s.source_type)).collect();
+                eprintln!("desktop · requested {selection:?} · KDE (position, size, type) {sources:?}");
+            })?;
+            eprintln!(
+                "desktop · KDE · {} source(s) · selected {:?} {:?}",
+                streams.len(),
+                selected.position,
+                selected.size
+            );
+            selected
+        } else {
+            streams.into_iter().next().ok_or("the portal started no stream")?
+        };
+        if remote {
+            let required = portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER;
+            let devices = results
+                .get("devices")
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or_default();
+            if devices & required != required {
+                return Err("RemoteDesktop requires both keyboard and pointer access".into());
+            }
+            if !private && stream.source_type.is_some_and(|t| t != portal::SOURCE_MONITOR) {
+                return Err("visual control requires a monitor source".into());
+            }
+        }
         if private && stream.source_type.is_some_and(|t| t != portal::SOURCE_WINDOW) {
             return Err("Private mode needs a window, and a whole screen was picked".into());
         }
@@ -193,7 +261,7 @@ impl Portal {
     }
 }
 
-fn parse_streams(v: &Value) -> Vec<Stream> {
+fn parse_streams(v: &Value, desktop: bool) -> Vec<Stream> {
     let v = if let Value::Value(inner) = v { &**inner } else { v };
     let Value::Array(items) = v else { return Vec::new() };
     let mut out = Vec::new();
@@ -217,14 +285,23 @@ fn parse_streams(v: &Value) -> Vec<Stream> {
                 _ => None,
             };
             match (k, val) {
-                (Value::Str(k), v) if k.as_str() == "position" => stream.position = pair(v),
+                (Value::Str(k), v) if k.as_str() == "position" => {
+                    stream.position = pair(v);
+                    if desktop && stream.position.is_none() {
+                        return Vec::new();
+                    }
+                }
                 (Value::Str(k), v) if k.as_str() == "size" => stream.size = pair(v),
                 (Value::Str(k), Value::U32(t)) if k.as_str() == "source_type" => stream.source_type = Some(*t),
+                (Value::Str(k), _) if desktop && k.as_str() == "source_type" => return Vec::new(),
                 (Value::Str(k), Value::U64(n)) if k.as_str() == "pipewire-serial" => stream.serial = Some(*n),
                 _ => {}
             }
         }
         out.push(stream);
+    }
+    if desktop && out.len() != items.len() {
+        return Vec::new();
     }
     out
 }
@@ -475,22 +552,9 @@ impl Input for RemoteInput {
 pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
     const GS: &str = "org.freedesktop.portal.GlobalShortcuts";
     let mut p = Portal::connect()?;
-    // An unsandboxed client must name an app id on the bus before it can bind
-    // GlobalShortcuts; GNOME refuses with "An app id is required" (public
-    // #906). Registering must be the connection's first portal call, and it
-    // is best-effort: older portals have no Registry (monitor::bind_error).
+    // GNOME requires a registered host app for GlobalShortcuts (#906).
     let app_id = monitor::app_id(std::env::var("FREEFALL_APP_ID").ok());
-    let registered = p
-        .conn
-        .call_method(
-            Some(DESTINATION),
-            OBJECT,
-            Some("org.freedesktop.host.portal.Registry"),
-            "Register",
-            &(app_id.as_str(), Options::new()),
-        )
-        .map(|_| ())
-        .map_err(e);
+    let registered = p.register(&app_id);
     let session = p.create_session(GS)?;
     let token = p.token();
     let mut o = Options::new();
@@ -509,7 +573,7 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
         .map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
     // Only a shortcut the compositor bound to real keys can stop the agent.
     let bound = results.get("shortcuts").map(|v| parse_shortcuts(v)).unwrap_or_default();
-    monitor::bound_trigger(&bound).map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
+    let trigger = monitor::bound_trigger(&bound).map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
     let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&p.conn)
         .destination(DESTINATION)
         .map_err(e)?
@@ -543,6 +607,7 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
             }
         })
         .map_err(|err| format!("shortcut thread: {err}"))?;
+    eprintln!("Stop Freefall · {trigger}");
     Ok(())
 }
 
@@ -550,8 +615,61 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
 mod tests {
     use super::*;
 
+    #[test]
+    fn shortcut_response_uses_the_keys_reported_by_the_portal() {
+        let response = |trigger| {
+            let props = HashMap::from([
+                ("description", Value::from("Stop Freefall")),
+                ("trigger_description", Value::from(trigger)),
+            ]);
+            parse_shortcuts(&Value::Value(Box::new(Value::from(vec![(
+                monitor::STOP_SHORTCUT_ID,
+                props,
+            )]))))
+        };
+        assert_eq!(
+            monitor::bound_trigger(&response("Alt+Shift+F8")).unwrap(),
+            "Alt+Shift+F8"
+        );
+        assert!(monitor::bound_trigger(&response("")).is_err());
+    }
+
     fn streams(props: HashMap<&'static str, Value<'static>>) -> Vec<Stream> {
-        parse_streams(&Value::Value(Box::new(Value::from(vec![(99u32, props)]))))
+        parse_streams(&Value::Value(Box::new(Value::from(vec![(99u32, props)]))), false)
+    }
+
+    #[test]
+    fn kde_returns_one_node_per_output_for_a_single_monitor_request() {
+        let props = |x: i32, w: i32, h: i32| {
+            HashMap::from([
+                ("source_type", Value::from(portal::SOURCE_MONITOR)),
+                ("position", Value::from((x, 0i32))),
+                ("size", Value::from((w, h))),
+            ])
+        };
+        let response = Value::Value(Box::new(Value::from(vec![
+            (63u32, props(0, 2048, 1280)),
+            (24u32, props(2048, 1920, 1080)),
+        ])));
+        let outputs = parse_streams(&response, true);
+        assert_eq!(outputs.len(), 2);
+        let selection = portal::DesktopSelection {
+            region: [2048., 0., 1920., 1080.],
+            separate_outputs: true,
+        };
+        let chosen = selection.select_stream(&outputs).unwrap();
+        assert_eq!(chosen.node, 24);
+        assert_eq!(chosen.position, Some([2048, 0]));
+    }
+
+    #[test]
+    fn desktop_picker_rejects_malformed_optional_metadata() {
+        for key in ["position", "source_type"] {
+            let props = HashMap::from([(key, Value::from("invalid"))]);
+            let result = Value::from(vec![(99u32, props)]);
+            assert!(parse_streams(&result, true).is_empty());
+            assert_eq!(parse_streams(&result, false).len(), 1);
+        }
     }
 
     #[test]

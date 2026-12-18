@@ -220,6 +220,8 @@ mod tests {
             decider: Some(decider.into()),
             stt: Some(stt.into()),
             voice_local: Some(voice_local),
+            visual_actions: None,
+            element_actions: None,
             owner_proof: None,
         }
     }
