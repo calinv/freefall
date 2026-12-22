@@ -27,6 +27,21 @@ function region(rect) {
     return [rect.x, rect.y, rect.width, rect.height];
 }
 
+// Height of a title bar drawn by KWin, which then also owns the close button.
+// Absent when the application draws its own or when KWin cannot tell.
+function placement(w) {
+    const frame = w.frameGeometry, client = w.clientGeometry;
+    const result = {region: region(frame)};
+    if (validFrame(client)) {
+        const height = Math.round((client.y - frame.y) * 100) / 100;
+        const inside = client.x >= frame.x - 1 && client.x + client.width <= frame.x + frame.width + 1 &&
+            client.y + client.height <= frame.y + frame.height + 1;
+        if (inside && height >= 16)
+            result.titlebar = height;
+    }
+    return result;
+}
+
 function read(probe) {
     try {
         return probe();
@@ -149,7 +164,7 @@ function execute(request) {
         const frame = target.frameGeometry;
         if (!validFrame(frame))
             return {error: "Nu pot confirma dimensiunile ferestrei alese."};
-        return {ok: true, region: region(frame)};
+        return Object.assign({ok: true}, placement(target));
     }
     if (request.action === "check_points" || request.action === "geometry") {
         if (!active || String(active.internalId) !== request.id || active.pid !== request.pid || target.minimized)
@@ -159,7 +174,7 @@ function execute(request) {
             return {error: "Nu pot confirma dimensiunile ferestrei alese."};
         const result = {ok: true};
         if (request.action === "geometry" || request.geometry)
-            result.region = region(frame);
+            Object.assign(result, placement(target));
         if (request.action === "geometry")
             return result;
         const points = request.points;

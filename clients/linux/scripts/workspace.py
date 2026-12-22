@@ -142,6 +142,9 @@ class Workspace:
         if not valid_region(region):
             raise RuntimeError("Nu pot confirma dimensiunile ferestrei alese.")
         reply = {"region": region}
+        titlebar = result.get("titlebar")
+        if type(titlebar) in (int, float) and 0 < titlebar < region[3]:
+            reply["titlebar"] = titlebar
         if "points" in params:
             reply["cursor"] = result.get("cursor")
         return reply

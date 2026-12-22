@@ -325,6 +325,17 @@ def test_top_and_next_skip_frontend_and_overlay(desktop, monkeypatch):
     bridge.Workspace.focus.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "titlebar,kept", [(28, True), (27.5, True), (0, False), (480, False), (True, False), ("28", False)]
+)
+def test_geometry_forwards_only_a_plausible_titlebar(desktop, monkeypatch, titlebar, kept):
+    win = bridge.dispatch(dict(op="list", pid=43), None)["windows"][0]
+    reply = dict(ok=True, region=[0, 0, 640, 480], titlebar=titlebar)
+    monkeypatch.setattr(KWin, "request", staticmethod(lambda action, **_: desktop if action == "list" else reply))
+    result = bridge.dispatch(dict(op="focus", window=win, geometry=True), None)
+    assert result.get("titlebar") == (titlebar if kept else None)
+
+
 def test_window_region_checks_live_identity_and_eligibility(desktop, monkeypatch):
     win = bridge.dispatch(dict(op="list", pid=43), None)["windows"][0]
     request = dict(op="window_region", pid=43, window=win)

@@ -65,6 +65,11 @@ def execute(request, setup=""):
     )
 
 
+def test_script_avoids_syntax_the_kwin_engine_rejects():
+    # Node runs object spread, but KWin 6.6 refuses to load the whole script.
+    assert "..." not in kwin_windows.SCRIPT
+
+
 def test_lists_only_current_and_pinned_windows():
     result = execute({"action": "list"})["response"]
     assert result["desktop"] == "here"
@@ -308,6 +313,31 @@ def test_geometry_and_pointer_share_logical_coordinates():
     assert "error" in execute(request, STACK)["response"]
     setup = STACK + "other.minimized = true; workspace.cursorPos = {x:-4.25, y:2};"
     assert execute(request, setup)["response"] == {"ok": True, "region": region, "cursor": [-4.25, 2]}
+
+
+@pytest.mark.parametrize(
+    "client,titlebar",
+    [
+        ("{x:100, y:28, width:800, height:572}", 28),
+        ("{x:101, y:27.996, width:798, height:571}", 28),
+        ("{x:100, y:0, width:800, height:600}", None),  # drawn by the application, or borderless
+        ("{x:100, y:4, width:800, height:596}", None),  # only a resize border
+        ("{x:20, y:28, width:800, height:572}", None),  # inconsistent, such as a video bridge
+        ("{x:100, y:28, width:800, height:700}", None),
+        ("{x:100, y:NaN, width:800, height:572}", None),
+        ("undefined", None),
+    ],
+)
+def test_titlebar_is_reported_only_when_the_compositor_draws_it(client, titlebar):
+    setup = (
+        STACK
+        + "target.frameGeometry = {x:100, y:0, width:800, height:600}; other.minimized = true;"
+        + f"target.clientGeometry = {client};"
+    )
+    for request in (GEOMETRY, TARGET | {"action": "window_region"}, CHECK | {"geometry": True, "points": [[110, 35]]}):
+        response = execute(request, setup)["response"]
+        assert response["ok"] and response["region"] == [100, 0, 800, 600]
+        assert response.get("titlebar") == titlebar
 
 
 @pytest.mark.parametrize(

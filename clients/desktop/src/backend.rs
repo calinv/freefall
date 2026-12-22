@@ -92,11 +92,14 @@ pub enum RunMode {
     Step,
 }
 
+/// Where the chosen window is, and how tall its title bar is if KWin draws it.
+type Placement = (Region, Option<f64>);
+
 // Visual plans contain one pointer gesture or one key chord. Use the same
 // global logical coordinates as pointer::post, including on scaled outputs.
 fn action_prompt(
     events: &[PlannedEvent],
-    window: Option<Region>,
+    window: Option<Placement>,
     mode: RunMode,
     pause: bool,
     agreed: bool,
@@ -111,9 +114,12 @@ fn action_prompt(
             PlannedEvent::MouseMove { x, y } => point = Some((*x, *y)),
             PlannedEvent::MouseDown { .. } => {
                 let (x, y) = point.ok_or("Lipsește ținta cursorului.")?;
-                let [left, top, width, height] = window.ok_or("Lipsește poziția ferestrei.")?;
+                let ([left, top, width, height], titlebar) = window.ok_or("Lipsește poziția ferestrei.")?;
+                // Below a title bar drawn by KWin is only application content. Without one,
+                // the application may draw its own close button, so guard its corners.
+                let guarded = titlebar.unwrap_or(40.);
                 let (dx, dy) = (x - left, y - top);
-                if (0.0..height.min(40.)).contains(&dy) && (0.0..width).contains(&dx) && (dx < 48. || dx >= width - 48.)
+                if (0.0..height.min(guarded)).contains(&dy) && (0.0..width).contains(&dx) && (dx < 48. || dx >= width - 48.)
                 {
                     return Ok(Some("Acțiunea din colțul de sus poate închide fereastra. O permiți?"));
                 }
@@ -418,7 +424,7 @@ struct Worker {
     evidence: Rc<RefCell<Evidence>>,
     selection: Selection,
     desktop: String,
-    window_region: Rc<RefCell<Option<Region>>>,
+    window_region: Rc<RefCell<Option<Placement>>>,
 }
 impl Worker {
     fn ask(&self, kind: Kind, prompt: &str) -> bool {
@@ -469,6 +475,10 @@ impl Worker {
         false
     }
 
+    fn placement(&self, reply: &Value) -> Result<Placement, String> {
+        Ok((self.selection.check_window(reply)?, reply["titlebar"].as_f64()))
+    }
+
     // Check the output *before* raising a named window, then use its
     // post-activation geometry for all input checks in this request.
     fn focus(&self, window: &Value, text: &str, restore: bool) -> Result<Value, String> {
@@ -477,7 +487,7 @@ impl Worker {
             return Err("Spațiul de lucru s-a schimbat. Oprește partajarea și alege din nou.".into());
         }
         let position = bridge(json!({"op":"window_region","window":window,"pid":std::process::id()}))?;
-        let before = self.selection.check_window(&position)?;
+        let before = self.placement(&position)?;
         if restore && Some(before) != *self.window_region.borrow() {
             return Err("Poziția ferestrei s-a schimbat în timpul confirmării.".into());
         }
@@ -485,7 +495,7 @@ impl Worker {
             return Err("Sesiune oprită.".into());
         }
         let result = bridge(json!({"op":"focus","window":window,"text":text,"geometry":true}))?;
-        let after = self.selection.check_window(&result)?;
+        let after = self.placement(&result)?;
         if restore && before != after {
             return Err("Fereastra s-a mutat la reactivare.".into());
         }
@@ -504,8 +514,7 @@ impl Worker {
             req["points"] = json!(p);
         }
         let reply = bridge(req)?;
-        let region = self.selection.check_window(&reply)?;
-        if Some(region) != *self.window_region.borrow() {
+        if Some(self.placement(&reply)?) != *self.window_region.borrow() {
             return Err("Poziția sau dimensiunile ferestrei s-au schimbat. Reia comanda.".into());
         }
         Ok(reply)
@@ -517,7 +526,7 @@ impl Worker {
         expected: &str,
         capture: impl FnOnce() -> Result<(), String>,
     ) -> Result<bool, String> {
-        let region = self
+        let (region, _) = self
             .window_region
             .borrow()
             .ok_or("Fereastra nu mai este disponibilă.")?;
@@ -975,14 +984,14 @@ mod window_guard {
             assert_eq!(plan[0], PlannedEvent::MouseMove { x: 3946.5, y: 15.5 });
             for mode in [RunMode::Auto, RunMode::Debug, RunMode::Step] {
                 for agreed in [false, true] {
-                    let prompt = action_prompt(&plan, Some(WINDOW), mode, false, agreed)
+                    let prompt = action_prompt(&plan, Some((WINDOW, None)), mode, false, agreed)
                         .unwrap()
                         .unwrap();
                     assert!(prompt.contains("închide fereastra"));
                 }
             }
             assert!(action_prompt(&plan, None, RunMode::Auto, false, false).is_err());
-            assert!(action_prompt(&plan[1..], Some(WINDOW), RunMode::Auto, false, false).is_err());
+            assert!(action_prompt(&plan[1..], Some((WINDOW, None)), RunMode::Auto, false, false).is_err());
         }
     }
 
@@ -999,8 +1008,28 @@ mod window_guard {
         ] {
             let mut plan = events("click 0 0");
             plan[0] = PlannedEvent::MouseMove { x, y };
-            let prompt = action_prompt(&plan, Some(window), RunMode::Auto, false, false).unwrap();
+            let prompt = action_prompt(&plan, Some((window, None)), RunMode::Auto, false, false).unwrap();
             assert_eq!(prompt.is_some(), guarded);
+        }
+    }
+
+    #[test]
+    fn a_compositor_title_bar_limits_the_guard_to_itself() {
+        // Kate on KDE: the title bar is 28 px tall and the File menu starts below it.
+        let window = [2048., 0., 718., 1016.];
+        for (x, y, titlebar, guarded) in [
+            (2071.5, 35.5, Some(28.), false),
+            (2755.5, 35.5, Some(28.), false),
+            (2071.5, 35.5, None, true),
+            (2755.5, 27.5, Some(28.), true),
+            (2060.5, 14.5, Some(28.), true),
+            // Large fonts make the title bar taller than the default guard.
+            (2755.5, 50.5, Some(56.), true),
+        ] {
+            let mut plan = events("click 0 0");
+            plan[0] = PlannedEvent::MouseMove { x, y };
+            let prompt = action_prompt(&plan, Some((window, titlebar)), RunMode::Auto, false, false).unwrap();
+            assert_eq!(prompt.is_some(), guarded, "{x} {y} {titlebar:?}");
         }
     }
 
@@ -1016,7 +1045,7 @@ mod window_guard {
             "cmd+w",
         ] {
             let plan = events(&format!("press {chord}"));
-            let prompt = action_prompt(&plan, Some(WINDOW), RunMode::Auto, false, false)
+            let prompt = action_prompt(&plan, Some((WINDOW, None)), RunMode::Auto, false, false)
                 .unwrap()
                 .unwrap();
             assert!(prompt.contains("închide"));
@@ -1035,7 +1064,7 @@ mod window_guard {
             "press alt+tab",
         ] {
             let plan = events(line);
-            let prompt = |mode, pause, agreed| action_prompt(&plan, Some(WINDOW), mode, pause, agreed).unwrap();
+            let prompt = |mode, pause, agreed| action_prompt(&plan, Some((WINDOW, None)), mode, pause, agreed).unwrap();
             assert!(prompt(RunMode::Auto, false, false).is_none());
             assert!(prompt(RunMode::Step, false, true).is_none());
             assert!(prompt(RunMode::Step, false, false).is_some());
