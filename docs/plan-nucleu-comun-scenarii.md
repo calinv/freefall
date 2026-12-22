@@ -252,7 +252,7 @@ Ordinea pune întâi în siguranță munca existentă, apoi construiește runner
     - Criteriu: scenariul de checkout pe un magazin de test local trece, inclusiv verificarea `http`.
 6. **Conversia cazurilor speciale.** Pe rând, după tabelul de mai sus: MPRIS, regula comutatoarelor, lansarea aplicațiilor.
     - Criteriu: niciun nume de aplicație în `dispatch.py` sau în prompt. Scenariul de pauză trece cu două playere diferite.
-7. **Benchmark comparativ.** Setul de scenarii (web, JavaFX, KDE) rulat cu Qwen3-VL 8B, Qwen3-VL 30B, cu și fără Hermes, și Codex ca referință.
+7. **Benchmark comparativ.** Setul de scenarii (web, JavaFX, KDE) rulat cu Qwen3-VL 8B, Qwen3.8 27B, cu și fără Hermes, și Codex ca referință.
     - Criteriu: tabel cu rata de succes, finalizările false, acțiunile repetate și durata. Decizia despre Hermes se ia din el.
 8. **Modul voce peste același nucleu.** O cerere vocală devine scenariu ad-hoc cu un pas.
     - Criteriu: cererile de azi (deschide browserul, caută, pauză) merg la fel, cu codul special șters.

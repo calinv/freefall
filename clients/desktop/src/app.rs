@@ -458,8 +458,14 @@ impl App {
         self.escape = None;
         self.debug_notice = None;
         self.log_commands = false;
-        self.engine = Engine::default();
+        self.set_engine(Engine::default());
         self.input.clear();
+    }
+    fn set_engine(&mut self, engine: Engine) {
+        if self.engine != engine {
+            self.engine = engine;
+            self.model = engine.model_after_switch(self.model);
+        }
     }
     fn stop(&mut self) {
         if let Some(s) = &self.session {
@@ -1045,16 +1051,12 @@ impl App {
         }
         ui.add_enabled_ui(self.session.is_none(), |ui| {
             ui.horizontal(|ui| {
-                ui.add_enabled_ui(Engine::Freefall.supports(MODELS[self.model].1), |ui| {
-                    ui.selectable_value(&mut self.engine, Engine::Freefall, "Freefall nativ");
-                })
-                .response
-                .on_disabled_hover_text("Qwen3.8 27B este disponibil doar cu Hermes Agent.");
-                ui.add_enabled_ui(Engine::HermesAgent.supports(MODELS[self.model].1), |ui| {
-                    ui.selectable_value(&mut self.engine, Engine::HermesAgent, "Hermes Agent");
-                })
-                .response
-                .on_disabled_hover_text("Alege un model Qwen local ori Codex · ChatGPT.");
+                let mut engine = self.engine;
+                ui.selectable_value(&mut engine, Engine::Freefall, "Freefall nativ")
+                    .on_hover_text("Trece la Qwen3-VL 8B, dacă nu ai ales Codex.");
+                ui.selectable_value(&mut engine, Engine::HermesAgent, "Hermes Agent")
+                    .on_hover_text("Trece la Qwen3.8 27B, dacă nu ai ales Codex. Poți alege apoi Qwen3-VL 8B.");
+                self.set_engine(engine);
             });
         })
         .response
@@ -1785,13 +1787,33 @@ fn window_switch_never_posts_visual_input_and_only_repins_after_activation() {
 #[test]
 fn hermes_cloud_notice_requires_explicit_codex_selection() {
     let mut app = App::initial(&Context::default());
-    app.engine = Engine::HermesAgent;
     assert_eq!(MODELS[app.model].1, "ollama:qwen3-vl:8b-instruct");
+    app.set_engine(Engine::HermesAgent);
+    assert_eq!(MODELS[app.model].1, "ollama:qwen3.8:27b");
     assert!(app.cloud_notice().is_none());
     app.model = MODELS.iter().position(|(_, provider)| *provider == "chatgpt:").unwrap();
     let notice = app.cloud_notice().unwrap();
     for term in ["Hermes", "capturile", "comenzile", "OpenAI", "abonamentul ChatGPT"] {
         assert!(notice.contains(term));
+    }
+}
+
+#[test]
+fn engine_switch_selects_its_default_model_and_keeps_explicit_choices() {
+    let mut app = App::initial(&Context::default());
+    let find = |name: &str| MODELS.iter().position(|(_, provider)| *provider == name).unwrap();
+    let small = find("ollama:qwen3-vl:8b-instruct");
+    app.set_engine(Engine::HermesAgent);
+    app.model = small;
+    app.set_engine(Engine::HermesAgent);
+    assert_eq!(app.model, small, "redrawing the same engine keeps the chosen model");
+    app.model = find("ollama:qwen3.8:27b");
+    app.stop();
+    assert!(app.engine == Engine::Freefall && app.model == small);
+    app.model = find("chatgpt:");
+    for engine in [Engine::HermesAgent, Engine::Freefall] {
+        app.set_engine(engine);
+        assert_eq!(MODELS[app.model].1, "chatgpt:");
     }
 }
 

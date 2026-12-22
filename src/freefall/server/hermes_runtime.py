@@ -155,7 +155,7 @@ def _run(request, send):
         if model != "chatgpt:":
             raise ValueError
         options = _codex_options()
-    elif model in {"qwen3-vl:8b-instruct", "qwen3-vl:30b-a3b-instruct", "qwen3.8:27b"}:
+    elif model in {"qwen3-vl:8b-instruct", "qwen3.8:27b"}:
         options = dict(
             base_url="http://127.0.0.1:11434/v1",
             api_key="ollama",

@@ -68,6 +68,7 @@ După corecții, trei din trei probe au reușit, confirmate de utilizator.
 | Din pauză | Next | 18,2 s |
 | Din pauză | Next | 17,6 s |
 
+- **Decizie.** Qwen3.8 27B este modelul implicit pentru Hermes Agent. Am eliminat Qwen3-VL 30B, mai slab în comparație și cu un consum mai mare de memorie. Freefall nativ păstrează Qwen3-VL 8B.
 - **Limite.** Sunt trei rulări pe o singură aplicație. Starea `changed` a fost exersată doar în teste și în simulare, unde au reușit două din două cazuri.
 
 ## Schimbarea ferestrei și protecția comenzilor de închidere

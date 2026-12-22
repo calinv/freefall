@@ -11,7 +11,7 @@
 | **Freefall nativ** (implicit) | `0` | Brain interpretează cererea și aplică [regulile native](execution.md). Poate rezolva direct o scurtătură sau cere modelului vizual următoarea comandă. |
 | **Hermes Agent** | `agent` | Agentul Hermes primește cererea și capturile. Alege câte o acțiune în aceeași conversație cu modelul ales, până la răspunsul final sau oprire. |
 
-Hermes Agent folosește profilul Ollama selectat, `qwen3-vl:8b-instruct`, `qwen3-vl:30b-a3b-instruct` sau `qwen3.8:27b`, ori **Codex · ChatGPT** la alegerea explicită a utilizatorului. O eroare la Qwen nu activează Codex. Vezi [instalarea și autentificarea](../../clients/README.md#hermes-agent).
+Hermes Agent folosește profilul Ollama selectat, `qwen3.8:27b` (implicit) sau `qwen3-vl:8b-instruct`, ori **Codex · ChatGPT** la alegerea explicită a utilizatorului. O eroare la Qwen nu activează Codex. Vezi [instalarea și autentificarea](../../clients/README.md#hermes-agent).
 
 ## Cum circulă datele în Hermes Agent
 

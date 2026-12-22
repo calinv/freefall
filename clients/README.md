@@ -90,9 +90,9 @@ source changes. It uses the same Linux backends and Python environment
 as the console below. The GUI uses eframe for Wayland and X11 and
 jpeg-decoder to display the frames already sent to the brain.
 
-1. Choose Qwen3-VL 8B (default), Qwen3-VL 30B or Codex via ChatGPT.
-   The local options require the corresponding Ollama tag
-   `qwen3-vl:8b-instruct` or `qwen3-vl:30b-a3b-instruct`.
+1. Choose a local Qwen model or Codex via ChatGPT. Freefall nativ defaults to
+   Qwen3-VL 8B. Hermes Agent defaults to Qwen3.8 27B, which it alone supports.
+   The local options require the Ollama tag `qwen3-vl:8b-instruct` or `qwen3.8:27b`.
    **Codex sends screenshots and task content to OpenAI.** [Hermes Agent](#hermes-agent)
    signs in separately. Freefall nativ uses a trusted Codex CLI signed in with
    `codex login`. Set `FREEFALL_CODEX_BIN` to an absolute path for a
@@ -280,9 +280,9 @@ The installer verifies the Hermes 1.0.7 archive and uses its lockfile
 in a separate Python 3.14 environment at `.scratch/hermes-venv`.
 
 **Local Qwen** requires Ollama on `127.0.0.1:11434`. Run
-`ollama pull qwen3-vl:8b-instruct` or use `qwen3-vl:30b-a3b-instruct`.
-For multi-step requests, `qwen3.8:27b` did best in our local synthetic tests.
-It uses about 18 GB of GPU memory and is available only with Hermes Agent.
+`ollama pull qwen3.8:27b`, the default for Hermes Agent. It did best in our
+local tests with multi-step requests and uses about 18 GB of GPU memory.
+On smaller GPUs, choose `qwen3-vl:8b-instruct`.
 Start Ollama with `OLLAMA_CONTEXT_LENGTH=16384`. Two full HD screenshots and
 the instructions exceed 8192 tokens, and Ollama then rejects the request.
 The local worker has no automatic fallback to Codex.
@@ -407,8 +407,8 @@ or its effect.
 | `/stop`, `/workspace` | End sharing, or reset sharing and select the currently active virtual desktop. |
 | `/iesire` | Exit the console and stop its local brain. |
 
-The default model is `qwen3-vl:8b-instruct`. Use `--model qwen3-vl:30b-a3b-instruct`
-to try the larger local model. `--input voice` starts in voice mode.
+The default model is `qwen3-vl:8b-instruct`. Use `--model` to choose
+another local Ollama model. `--input voice` starts in voice mode.
 `--max-actions` accepts 1 through 12, default 6 in visual mode.
 
 Use `clients/linux/scripts/console.sh --private` to control a single

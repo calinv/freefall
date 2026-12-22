@@ -16,7 +16,6 @@ _REPLY_TIMEOUT = 180
 CODEX_MODEL = "chatgpt:"
 HERMES_MODELS = {
     "ollama:qwen3-vl:8b-instruct": "qwen3-vl:8b-instruct",
-    "ollama:qwen3-vl:30b-a3b-instruct": "qwen3-vl:30b-a3b-instruct",
     "ollama:qwen3.8:27b": "qwen3.8:27b",
     CODEX_MODEL: CODEX_MODEL,
 }

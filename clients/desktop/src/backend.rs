@@ -34,12 +34,10 @@ use std::{
 };
 
 const QWEN_8B: &str = "ollama:qwen3-vl:8b-instruct";
-const QWEN_30B: &str = "ollama:qwen3-vl:30b-a3b-instruct";
 const QWEN_38: &str = "ollama:qwen3.8:27b";
 pub const CHATGPT: &str = "chatgpt:";
-pub const MODELS: [(&str, &str); 4] = [
+pub const MODELS: [(&str, &str); 3] = [
     ("Qwen3-VL 8B", QWEN_8B),
-    ("Qwen3-VL 30B", QWEN_30B),
     ("Qwen3.8 27B · Hermes", QWEN_38),
     ("Codex · ChatGPT", CHATGPT),
 ];
@@ -58,11 +56,30 @@ impl Engine {
         }
     }
 
+    fn default_provider(self) -> &'static str {
+        match self {
+            Self::Freefall => QWEN_8B,
+            Self::HermesAgent => QWEN_38,
+        }
+    }
+
+    /// The model to use after switching to this engine. The other engine's
+    /// default is replaced, an explicit Codex choice is kept.
+    pub fn model_after_switch(self, model: usize) -> usize {
+        if MODELS[model].1 == CHATGPT {
+            return model;
+        }
+        MODELS
+            .iter()
+            .position(|(_, provider)| *provider == self.default_provider())
+            .unwrap_or(0)
+    }
+
     pub fn supports(self, provider: &str) -> bool {
         match self {
             // Only the Hermes worker states the coordinate scale Qwen3.8 needs.
             Self::Freefall => provider != QWEN_38,
-            Self::HermesAgent => matches!(provider, QWEN_8B | QWEN_30B | QWEN_38 | CHATGPT),
+            Self::HermesAgent => matches!(provider, QWEN_8B | QWEN_38 | CHATGPT),
         }
     }
 }
@@ -915,7 +932,7 @@ fn session_engines_restrict_hermes_to_supported_models() {
     assert_eq!(Engine::default().env_value(), "0");
     assert_eq!(Engine::HermesAgent.env_value(), "agent");
     assert!(Engine::HermesAgent.supports("ollama:qwen3-vl:8b-instruct"));
-    assert!(Engine::HermesAgent.supports("ollama:qwen3-vl:30b-a3b-instruct"));
+    assert!(!Engine::HermesAgent.supports("ollama:qwen3-vl:30b-a3b-instruct"));
     assert!(Engine::HermesAgent.supports("ollama:qwen3.8:27b"));
     assert!(!Engine::Freefall.supports("ollama:qwen3.8:27b"));
     assert!(!Engine::HermesAgent.supports("ollama:other"));

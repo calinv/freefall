@@ -33,9 +33,7 @@ def screen(active):
 
 @pytest.fixture
 def local_model():
-    local_model = {"8b": "qwen3-vl:8b-instruct", "30b": "qwen3-vl:30b-a3b-instruct", "3.8": "qwen3.8:27b"}[
-        os.getenv("FREEFALL_TEST_QWEN_SIZE", "8b")
-    ]
+    local_model = {"8b": "qwen3-vl:8b-instruct", "3.8": "qwen3.8:27b"}[os.getenv("FREEFALL_TEST_QWEN_SIZE", "8b")]
     loaded = httpx.get("http://127.0.0.1:11434/api/ps", trust_env=False).raise_for_status().json()["models"]
     if any(entry["name"] != local_model for entry in loaded):
         pytest.skip("another model is resident in Ollama, leaving it undisturbed")
