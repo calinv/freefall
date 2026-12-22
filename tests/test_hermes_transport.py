@@ -123,6 +123,8 @@ def test_queued_reply_cannot_cross_task_boundary(worker, task):
         ('{"type":"action","line":"observe","extra":1}', 0),
         ('{"type":"action","line":"observe","plan":["step",3]}', 0),
         ('{"type":"action","line":"observe","goal":"a\\nb"}', 0),
+        ('{"type":"action","line":"observe","effect":"a\\nb"}', 0),
+        ('{"type":"blocked","reason":"private text"}', 0),
         (json.dumps({"type": "action", "line": "observe", "plan": ["x"] * 13}), 0),
         (json.dumps({"type": "action", "line": "observe", "goal": "x" * 161}), 0),
         ('{"type":"done","text":false}', 0),
@@ -182,12 +184,14 @@ def test_bad_parameters_never_spawn(worker, options):
     assert worker._process is None
 
 
-def test_blocked_tool_finishes_request_and_keeps_worker(worker):
+@pytest.mark.parametrize("reason", [None, "effect"])
+def test_blocked_tool_finishes_request_and_keeps_worker(worker, reason):
     async def check():
         calls = []
         try:
-            with pytest.raises(transport.ToolBlocked):
-                await _run(worker, '{"type":"blocked"}', calls)
+            with pytest.raises(transport.ToolBlocked) as blocked:
+                await _run(worker, json.dumps({"type": "blocked"} | ({"reason": reason} if reason else {})), calls)
+            assert blocked.value.args == (reason,)
             result = await _run(worker, "next", calls)
             assert result.startswith("2 ") and calls == ["observe"]
         finally:

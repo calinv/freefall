@@ -66,6 +66,7 @@ def log_command(
     visual_browser=None,
     request_id=None,
     action=None,
+    refusal=None,
 ):
     if os.getenv("FREEFALL_DESKTOP_TRACE") != "1" or os.getenv("FREEFALL_DESKTOP_COMMAND_LOG") != "1":
         return
@@ -76,7 +77,9 @@ def log_command(
             "provider": redact(provider),
             "text": MARK if _SENSITIVE.search(text) else redact(text),
         }
-        if request_id is not None:
+        if refusal is not None:
+            record.update(event="agent.refused", task_id=task_id, reason=refusal)
+        elif request_id is not None:
             record.update(event="visual.resolve", request_id=request_id, action=action)
         else:
             record.update(task_id=task_id, visual_action_limit=visual_action_limit, visual_browser=visual_browser)

@@ -17,12 +17,17 @@ CODEX_MODEL = "chatgpt:"
 HERMES_MODELS = {
     "ollama:qwen3-vl:8b-instruct": "qwen3-vl:8b-instruct",
     "ollama:qwen3-vl:30b-a3b-instruct": "qwen3-vl:30b-a3b-instruct",
+    "ollama:qwen3.8:27b": "qwen3.8:27b",
     CODEX_MODEL: CODEX_MODEL,
 }
+# Fixed codes for calls the worker refused before they reached Brain.
+REFUSALS = {"caption", "line", "verb", "limit", "focus", "text", "effect"}
 
 
 class Action(Protocol):
-    async def __call__(self, line: str, *, plan: list[str] | None = None, goal: str | None = None) -> dict: ...
+    async def __call__(
+        self, line: str, *, plan: list[str] | None = None, goal: str | None = None, effect: str | None = None
+    ) -> dict: ...
 
 
 class CodexAuthRequired(Exception):
@@ -59,9 +64,11 @@ async def _reply(process: asyncio.subprocess.Process, request: dict, run_id: str
             if isinstance(msg, dict) and msg.pop("run_id", None) == run_id:
                 if msg == {"type": "auth_required"} and request.get("model") == CODEX_MODEL:
                     raise CodexAuthRequired
-                if msg == {"type": "blocked"}:
-                    raise ToolBlocked
-                if msg.get("type") == "action" and msg.keys() <= {"type", "line", "plan", "goal"}:
+                if msg.get("type") == "blocked" and msg.keys() <= {"type", "reason"}:
+                    if msg.get("reason") not in REFUSALS | {None}:
+                        raise ValueError
+                    raise ToolBlocked(msg.get("reason"))
+                if msg.get("type") == "action" and msg.keys() <= {"type", "line", "plan", "goal", "effect"}:
                     line = msg.get("line")
                     if isinstance(line, str) and line.strip() and len(line) <= 4096 and line.isprintable():
                         plan = msg.get("plan")
@@ -69,9 +76,9 @@ async def _reply(process: asyncio.subprocess.Process, request: dict, run_id: str
                             isinstance(plan, list) and 1 <= len(plan) <= 12 and all(map(_caption, plan))
                         ):
                             raise ValueError
-                        if "goal" in msg and not _caption(msg["goal"]):
+                        if any(k in msg and not _caption(msg[k]) for k in ("goal", "effect")):
                             raise ValueError
-                        return "action", line, {k: msg[k] for k in ("plan", "goal") if k in msg}
+                        return "action", line, {k: msg[k] for k in ("plan", "goal", "effect") if k in msg}
                 if msg.keys() == {"type", "text"} and msg["type"] == "done":
                     text = msg["text"]
                     if isinstance(text, str) and text.strip() and len(text) <= 16000:

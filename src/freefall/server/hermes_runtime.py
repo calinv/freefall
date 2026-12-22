@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import socket
 import sys
 from pathlib import Path
@@ -41,6 +42,10 @@ _SCHEMA = {
                 "type": "string",
                 "description": "The next requested change that is still missing. If none, respond directly without a tool.",
             },
+            "effect": {
+                "type": "string",
+                "description": "One to six plain English words for the single change wanted from this command, such as open or select tab. Never the whole request or the current state.",
+            },
             "line": {
                 "type": "string",
                 "description": "One command: click X Y, double X Y (two clicks), move X Y, press KEY[+KEY], type (put the value in text), scroll X Y DX DY (positive DY scrolls down), drag X1 Y1 X2 Y2, inspect X Y W H (zoom), or observe.",
@@ -54,7 +59,7 @@ _SCHEMA = {
                 "description": "Required for type. True only after seeing focus in the intended field on the latest screenshot.",
             },
         },
-        "required": ["state", "goal", "line"],
+        "required": ["state", "goal", "effect", "line"],
         "additionalProperties": False,
     },
 }
@@ -120,8 +125,10 @@ def _codex_options():
     )
 
 
-def _screen(frame, text):
-    content = [{"type": "text", "text": f"{text}\nScreen {frame['seq']} ({frame['width']}x{frame['height']})"}]
+def _screen(frame, text, model=None):
+    # Qwen3.8 answers in pixels as soon as it is told the image size.
+    size = "x and y range from 0 to 1000" if model == "qwen3.8:27b" else f"{frame['width']}x{frame['height']}"
+    content = [{"type": "text", "text": f"{text}\nScreen {frame['seq']} ({size})"}]
     for key in ("image", "zoom"):
         if key in frame:
             content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + frame[key]}})
@@ -148,46 +155,62 @@ def _run(request, send):
         if model != "chatgpt:":
             raise ValueError
         options = _codex_options()
-    elif model in {"qwen3-vl:8b-instruct", "qwen3-vl:30b-a3b-instruct"}:
+    elif model in {"qwen3-vl:8b-instruct", "qwen3-vl:30b-a3b-instruct", "qwen3.8:27b"}:
         options = dict(
             base_url="http://127.0.0.1:11434/v1",
             api_key="ollama",
             provider="custom",
             model=model,
-            request_overrides={"temperature": 0},
-            max_tokens=512,
+            # Qwen3.8 judges control states better with brief reasoning, which needs a larger reply budget.
+            request_overrides={"temperature": 0} | ({"reasoning_effort": "low"} if model == "qwen3.8:27b" else {}),
+            max_tokens=3000 if model == "qwen3.8:27b" else 512,
         )
     else:
         raise ValueError
     rounds = (remaining + 1) * 3  # Same limit as HermesTransport, including observations and blocks.
     frame = None
     unresolved = False
+    refusal = None
     last_click_state = None
 
+    def refuse(code, message):
+        nonlocal refusal
+        refusal = code
+        return message
+
     def desktop(args):
-        nonlocal remaining, frame, unresolved, last_click_state
+        nonlocal remaining, frame, unresolved, last_click_state, refusal
         if not all(isinstance(args.get(key), str) and args[key].strip() for key in ("state", "goal")):
-            return "Describe the visible state and the remaining goal before acting."
+            return refuse("caption", "Describe the visible state and the remaining goal before acting.")
         line = args.get("line")
         if not isinstance(line, str):
-            return "Provide one printable command."
+            return refuse("line", "Provide one printable command.")
         line = line.strip()
         if not line or len(line) > 4096 or not line.isprintable():
-            return "Provide one printable command."
+            return refuse("line", "Provide one printable command.")
         verb = line.split()[0]
         if verb not in {"click", "double", "move", "press", "type", "scroll", "drag", "inspect", "observe"}:
-            return "Blocked. Use exactly one supported command."
+            return refuse("verb", "Blocked. Use exactly one supported command.")
         if not remaining and verb not in {"inspect", "observe"}:
-            return "No actions left. Summarize now."
+            return refuse("limit", "No actions left. Summarize now.")
         if verb == "type" and args.get("focused") is not True:
-            return "Blocked. Confirm visible focus on the intended field before typing."
+            return refuse("focus", "Blocked. Confirm visible focus on the intended field before typing.")
         if verb == "type" and "text" in args:
             text = args["text"]
             if line != "type" or not isinstance(text, str) or not text or not text.isprintable():
-                return "Nothing typed. Set line to type alone and put the literal value in text."
+                return refuse("text", "Nothing typed. Set line to type alone and put the literal value in text.")
             line = "type " + json.dumps(text, ensure_ascii=False)
             if len(line) > 4096:
-                return "Nothing typed. The requested text is too long."
+                return refuse("text", "Nothing typed. The requested text is too long.")
+        effect = args.get("effect")
+        # Without a short verb the parent cannot compare it with the control.
+        if verb == "click" and not (
+            isinstance(effect, str) and re.fullmatch(r"[A-Za-z-]{1,24}( [A-Za-z-]{1,24}){0,5}", effect.strip())
+        ):
+            return refuse(
+                "effect",
+                "Click not sent. Set effect to one to six plain English words for the change this click must cause.",
+            )
         # Descriptions are UI metadata only. Never forward the screen reading,
         # raw arguments or an unbounded list to the client.
         display = {}
@@ -196,10 +219,14 @@ def _run(request, send):
             display["plan"] = [item.strip() for item in plan]
         if _caption(args["goal"]):
             display["goal"] = args["goal"].strip()
+        # Compared with an independent reading of the control, never displayed.
+        if verb == "click":
+            display["effect"] = effect.strip()
         send(type="action", line=line, **display)
         result = json.loads(sys.stdin.readline())
         if result["type"] != "result":
             raise ValueError
+        refusal = None
         remaining = min(remaining, result["remaining"])
         frame = result
         if verb == "click" and result["status"] == "ok":
@@ -208,9 +235,13 @@ def _run(request, send):
             frame["typed"] = True
         if verb in {"inspect", "observe"}:
             unresolved = prior_block or result["status"] != "ok"
+        elif result["status"] == "changed":
+            # The model must judge the new screen. It may already show the result.
+            unresolved = prior_block
         else:
-            unresolved = result["status"] != "ok"
-            if not unresolved:
+            # A control offering the reverse action shows the state is already there.
+            unresolved = result["status"] not in {"ok", "satisfied"}
+            if result["status"] == "ok":
                 if last_click_state and result.get("restored"):
                     frame["earlier_state"] = last_click_state
                 last_click_state = args["state"][:256] if verb == "click" else None
@@ -240,7 +271,7 @@ def _run(request, send):
                 # Preserve before/after for actual input. A refusal has no
                 # effect to compare, so only show the current view.
                 screens = [m for m in messages if m["role"] == "user" and isinstance(m["content"], list)]
-                blocked = frame["status"] == "blocked"
+                blocked = frame["status"] != "ok"
                 for message in screens if blocked or "typed" in frame or "earlier_state" in frame else screens[:-1]:
                     message["content"] = message["content"][0]["text"]
                 # Attach images to a user message after the text tool result.
@@ -273,7 +304,7 @@ def _run(request, send):
                         "If the final state is already correct, STOP and report it now without using a tool. "
                         "Otherwise perform only the next missing step."
                     )
-                messages.append({"role": "user", "content": _screen(frame, label)})
+                messages.append({"role": "user", "content": _screen(frame, label, model)})
                 frame = None
 
     registry.register("freefall", "freefall", _SCHEMA, desktop)
@@ -296,10 +327,10 @@ def _run(request, send):
         if agent.valid_tool_names != {"freefall"}:
             raise RuntimeError
         response = agent.run_conversation(
-            _screen(request, f"{request['task']}\nAction limit: {remaining}"), system_message=_INSTRUCTIONS
+            _screen(request, f"{request['task']}\nAction limit: {remaining}", model), system_message=_INSTRUCTIONS
         )
         if unresolved:
-            raise _Blocked
+            raise _Blocked(refusal)
         if response.get("failed") or not response.get("completed") or not response.get("final_response"):
             raise RuntimeError
         return response["final_response"][:16000]
@@ -329,8 +360,9 @@ def main():
             request = json.loads(line)
             run_id = request["run_id"]
             send(type="done", text=_run(request, send))
-        except _Blocked:
-            send(type="blocked")
+        except _Blocked as exc:
+            reason = exc.args[0]
+            send(type="blocked", **({"reason": reason} if reason else {}))
         except _AuthRequired:
             send(type="auth_required")
         except Exception:

@@ -1,5 +1,6 @@
 """One external agent conversation per task. Freefall owns all desktop I/O."""
 
+import asyncio
 from io import BytesIO
 
 from PIL import Image, ImageChops
@@ -7,11 +8,15 @@ from PIL import Image, ImageChops
 from ..brain.loop import REFUSED_TURNS_LIMIT, RunResult
 from ..clock import ActionTiming
 from ..commands import GRID, Command, grid_to_frame, parse_line, quote
+from ..providers.openai_compatible import OpenAICompatibleProvider
 from ..redact import redact
 from ..tasks.execution import Execution
-from .conditional import ConditionalInput
-from .dispatch import SessionExecutor
+from .command_log import log_command
+from .conditional import ConditionalInput, reverse_action
+from .dispatch import SessionExecutor, stale
 from .hermes_transport import CODEX_MODEL, HERMES_MODELS, CodexAuthRequired, ToolBlocked, observation
+
+_TARGET_TIMEOUT = 15
 
 
 class _Stopped(Exception):
@@ -20,6 +25,10 @@ class _Stopped(Exception):
 
 class _RepeatedAction(Exception):
     """Abort the active exchange while the worker is waiting for a tool reply."""
+
+
+class _ScreenChanging(Exception):
+    """The target kept changing while the model was deciding."""
 
 
 class AgentSessionBrain(SessionExecutor):
@@ -32,6 +41,8 @@ class AgentSessionBrain(SessionExecutor):
         self._previous_click = None
         self._click_grid = None
         self._duplicate_blocks = 0
+        self._stale_turns = 0
+        self._already_set = False
         self._display_plan = None
         self._display_goal = None
         self._blocked = False
@@ -111,6 +122,22 @@ class AgentSessionBrain(SessionExecutor):
         self._frame = self.ring.newest()
         return self._result("blocked", message)
 
+    async def _changed(self, cmd, timing, frame):
+        """Show the new screen when the target changed while the model was deciding. Nothing was sent."""
+        if not stale(cmd, frame, self.ring.newest(), self.clock.now()):
+            return None
+        await self._trace(cmd, timing, frame, reason="stale")
+        self._stale_turns += 1
+        if self._stale_turns >= REFUSED_TURNS_LIMIT:
+            raise _ScreenChanging
+        self._frame = self.ring.newest()
+        return self._result(
+            "changed",
+            f"{cmd.verb} NOT sent. The target changed after your screenshot, possibly because the previous input "
+            "already caused the wanted result. Read its state on the new screen. If all requested steps are met, "
+            "finish now. Otherwise perform only the next missing step.",
+        )
+
     def _trace_descriptions(self):
         fields = {}
         if self._display_plan:
@@ -131,7 +158,30 @@ class AgentSessionBrain(SessionExecutor):
         tokens = text.split()
         return tuple(tokens[:2]) != self._click_grid and tuple(tokens[-2:]) != self._click_grid
 
-    async def _action(self, line, *, plan=None, goal=None):
+    def _target_reader(self):
+        # Codex would spend the user's subscription on every click.
+        if self._agent_model == CODEX_MODEL:
+            return None
+        return OpenAICompatibleProvider(
+            self._agent_model, None, "http://127.0.0.1:11434/v1", vendor="ollama", think_off=True
+        ).target_reader()
+
+    async def _reverse_action(self, frame, cmd, effect):
+        """Read the control without revealing the request. An unavailable reading never blocks."""
+        reader = self._target_reader() if effect and cmd.verb == "click" else None
+        if reader is None:
+            return None
+        try:
+            async with asyncio.timeout(_TARGET_TIMEOUT):
+                offered = await reverse_action(reader, frame, (cmd.args["x"], cmd.args["y"]), effect)
+        except Exception as exc:
+            self.visual_log(f"Hermes Agent · control not read · {type(exc).__name__}")
+            offered = None
+        self._check(frame)
+        self._check(self.ring.newest())
+        return offered
+
+    async def _action(self, line, *, plan=None, goal=None, effect=None):
         self._turns += 1
         frame = self._frame
         self._check(frame)
@@ -181,6 +231,26 @@ class AgentSessionBrain(SessionExecutor):
         if not self.execution.remaining:
             await self._trace(cmd, timing, frame, reason="limit")
             return self._block("No actions remaining.")
+        if changed := await self._changed(cmd, timing, frame):
+            return changed
+        if offered := await self._reverse_action(frame, cmd, effect):
+            await self._trace(cmd, timing, frame, reason="opposite")
+            self._duplicate_blocks += 1
+            if self._duplicate_blocks >= REFUSED_TURNS_LIMIT:
+                raise _RepeatedAction
+            # Evidence that this step needs no input, so finishing now is valid.
+            self._blocked = False
+            self._already_set = True
+            self._frame = self.ring.newest()
+            return self._result(
+                "satisfied",
+                f"Click NOT sent. A separate reading of this control says it would {offered}, the reverse of the "
+                "intended change. So that change is ALREADY in effect. Skip this step and do not click this control "
+                "for it. Continue with the next outstanding step, or finish if none remains.",
+            )
+        # Reading the control takes a moment. Dispatch repeats this check and stops the task.
+        if changed := await self._changed(cmd, timing, frame):
+            return changed
         await self._dispatch(cmd, timing, frame)
         self._check(frame)
         if timing.extra.get("error") or timing.extra.get("verdict") == "deny":
@@ -212,6 +282,7 @@ class AgentSessionBrain(SessionExecutor):
             self._previous_click = ConditionalInput.planned(frame, cmd)
             self._previous_click.observe(self._frame)
         self._duplicate_blocks = 0
+        self._stale_turns = 0
         self._blocked = False
         if cmd.verb == "type":
             self._typing_pending = False
@@ -256,7 +327,17 @@ class AgentSessionBrain(SessionExecutor):
             return RunResult("stopped", error="Acțiunea a fost întreruptă sau nu a putut fi confirmată.")
         except _RepeatedAction:
             return RunResult("unverified", error="Hermes a cerut repetat aceeași acțiune. Am blocat repetările.")
-        except ToolBlocked:
+        except _ScreenChanging:
+            return RunResult("unverified", error="Zona vizată se schimbă continuu. Nu am mai trimis acțiunea.")
+        except ToolBlocked as exc:
+            reason = exc.args[0] if exc.args else None
+            if reason:
+                s = self.executor.s
+                self.visual_log(f"Hermes Agent · call refused · {reason}")
+                log_command(session_id=s.id, provider=s.cfg.provider, text=task, task_id=s.current, refusal=reason)
+                return RunResult(
+                    "unverified", error=f"Ultimul apel al agentului era incomplet ({reason}) și nu a fost trimis."
+                )
             return RunResult("unverified", error="Ultima acțiune cerută de Hermes a fost blocată.")
         except CodexAuthRequired:
             return RunResult("error", error="Pentru autentificarea în ChatGPT, rulează scripts/login-hermes-codex.sh.")
@@ -271,4 +352,7 @@ class AgentSessionBrain(SessionExecutor):
         if self._blocked or self._typing_pending:
             return RunResult("unverified", error="Ultima acțiune cerută de Hermes a fost blocată.")
         printable = "".join(c if c.isprintable() else " " for c in summary)
-        return RunResult("done", summary=" ".join(printable.split())[:1024])
+        summary = " ".join(printable.split())[:1024]
+        if self._already_set and not self.visual_count:
+            summary = f"Nu am trimis nicio acțiune, starea cerută pare deja atinsă. {summary}"
+        return RunResult("done", summary=summary)

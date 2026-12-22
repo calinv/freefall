@@ -6,11 +6,75 @@
 
 > Recenziile istorice care menționează planificarea sau revizuirea pașilor prin Hermes descriu prototipul retras. Rezultatele respective nu evaluează [Hermes Agent](planning.md).
 
+## Probe pe KDE real · 22 decembrie 2026
+
+Am rulat câte o dată cele trei probe rămase deschise, în modul Debug, cu Qwen3-VL 8B local. Am comparat jurnalul cu rezultatul observat de utilizator în aplicații.
+
+| Probă | Jurnal | Rezultat observat |
+| --- | --- | --- |
+| Comutare Firefox și Spotify | `visual.resolve` a întors `focus` pentru ambele cereri, fără task vizual | Comutarea a funcționat. |
+| Firefox cu Plus, Luca și Minus, prin Hermes Agent | Dublu clic, clic în câmp, scriere și un clic, în 22,4 s | Contorul arată 1, câmpul conține Luca. |
+| Spotify cu pauză, piesa următoare și redare, prin Hermes Agent | Două clicuri în 17,1 s, fără propuneri blocate | Titlul s-a schimbat o singură dată. Redarea a pornit singură. |
+
+- **Focus.** În Firefox, modelul a propus scrierea imediat după dublul clic. Brain a blocat-o, iar modelul a selectat câmpul la tura următoare.
+- **Ollama oprit.** O primă încercare în Firefox s-a încheiat cu `timeout` după 121 s, fără acțiuni executate, deoarece serverul Ollama nu rula. Comutarea ferestrelor a funcționat și fără el. Clientul ar trebui să semnaleze lipsa serverului la autorizare.
+- **Limite.** O singură rulare nu măsoară fiabilitatea. Jurnalul nu arată motorul selectat la comutarea ferestrelor. Rămâne repetarea cu Freefall nativ.
+
+## Condiția ignorată de Hermes Agent și verificarea butonului
+
+La proba Spotify pornită din pauză, agentul a apăsat Play, apoi Next, și a raportat succes. Jurnalul arată aceeași secvență ca la proba pornită din redare. Reușita anterioară nu dovedea deci că modelul citise starea.
+
+Am reprodus eroarea pe un player sintetic. La clicul greșit, modelul 30B a declarat scopul „Pause the music if playing”, iar citirea separată a pictogramei a dat `play`. Am adăugat [verificarea butonului](planning.md#verificarea-butonului-înainte-de-clic). Am rulat aceleași 12 cazuri, cu trei formulări, două stări inițiale și cu sau fără redare automată, pe codul vechi și pe cel nou.
+
+| Model | Înainte | După |
+| --- | ---: | ---: |
+| Qwen3-VL 8B | 0/12 | 7/12 |
+| Qwen3-VL 30B | 5/12 | 7/12 |
+
+- **Limite.** Rezultatele sunt pe imagini sintetice, cu o singură rulare per caz. Eșecurile rămase includ pași săriți, ordine greșită și ținte imprecise. 8B confundă pictograma pentru piesa următoare cu `play`.
+- **Spotify real, din pauză, cu 30B.** Brain a blocat apăsarea butonului Play, apoi agentul a apăsat o singură dată Next. Cererea s-a încheiat `unverified`. Cauza exactă nu era în jurnal. Acum motivul unui ultim apel respins intern apare în mesaj și în `commands.jsonl`.
+
+## Compararea modelelor cu același Hermes Agent
+
+Am rulat aceleași 12 cazuri sintetice cu alte modele, ca să separăm limitele modelului de cele ale harness-ului.
+
+| Model | Rezultat | Durată per cerere |
+| --- | ---: | ---: |
+| Qwen3-VL 8B | 7/12 | 4–10 s |
+| Qwen3-VL 30B | 7/12 | 3–12 s |
+| Qwen3.8 27B, fără raționament | 9/12, apoi 8/12 | 8–15 s |
+| Qwen3.8 27B, raționament scurt | 11/12, apoi 11/12 | 7–18 s |
+| Codex, fără verificarea butonului | 12/12 | 11–22 s |
+
+- **Scara coordonatelor.** Prima serie Qwen3.8 a dat 0/12, deși alegea butoanele corecte. Modelul răspundea în pixeli, pentru că mesajul conținea dimensiunea imaginii. Pentru el trimitem acum scara de la 0 la 1000.
+- **Eșecul rămas** la Qwen3.8 este același în ambele serii, un clic într-o zonă goală, prea sus față de buton.
+- **Limite.** Un singur tip de aplicație, pe imagini sintetice de 960 × 540. Codex nu a fost încercat pe Spotify real.
+
+## Qwen3.8 27B pe Spotify real · 22 decembrie 2026
+
+Am repetat pe KDE cererea cu pauză, piesa următoare și redare, prin Hermes Agent. Primele trei încercări s-au oprit din cauze care nu țineau de alegerile modelului.
+
+| Oprire | Cauză | Corecție |
+| --- | --- | --- |
+| `missing_mapping` la primul clic | Clientul păstra coordonatele a 16 cadre, circa 20 s. Primul răspuns a durat 21 s. | Păstrează 256 de cadre, circa 5 minute. |
+| Eroare după primul clic | Cererea avea 8252 de tokeni, peste contextul Ollama de 8192. Imaginile sintetice mici ascundeau problema. | Ollama pornește cu `OLLAMA_CONTEXT_LENGTH=16384`. |
+| `stale` la al treilea clic | Spotify a pornit singur piesa următoare cât timp modelul alegea Play. Protecția a blocat corect clicul, dar oprea toată cererea. | Agentul primește ecranul nou cu starea `changed` și decide din nou. După trei schimbări la rând, cererea se oprește. |
+
+După corecții, trei din trei probe au reușit, confirmate de utilizator.
+
+| Pornire | Clicuri | Durată |
+| --- | --- | ---: |
+| Din redare | Pauză, Next | 39,8 s |
+| Din pauză | Next | 18,2 s |
+| Din pauză | Next | 17,6 s |
+
+- **Limite.** Sunt trei rulări pe o singură aplicație. Starea `changed` a fost exersată doar în teste și în simulare, unde au reușit două din două cazuri.
+
 ## Schimbarea ferestrei și protecția comenzilor de închidere
 
 Am urmărit cererea „arata-mi fereastra firefox” din jurnal. Rezolvarea locală a întors `continue`. Modelul a trimis un clic la (1898, 15) în captura de 1920 × 1080 și a repetat propunerea de trei ori. Doar primul clic a fost executat.
 
-Am verificat schimbarea în ambele direcții cu două ferestre simulate, inclusiv reordonarea listei după activare. Clientul păstrează selecția până la confirmarea activării de către sistem. O altă probă reproduce punctul global (3946,5, 15,5) și verifică cererea de confirmare în toate cele trei moduri. Protecția geometrică poate cere confirmare și pentru alte comenzi din colțuri sau poate omite un buton de închidere amplasat în altă parte. Rămâne proba pe KDE real.
+Am verificat schimbarea în ambele direcții cu două ferestre simulate, inclusiv reordonarea listei după activare. Clientul păstrează selecția până la confirmarea activării de către sistem. O altă probă reproduce punctul global (3946,5, 15,5) și verifică cererea de confirmare în toate cele trei moduri. Protecția geometrică poate cere confirmare și pentru alte comenzi din colțuri sau poate omite un buton de închidere amplasat în altă parte. Comutarea a trecut ulterior [proba pe KDE real](#probe-pe-kde-real--22-decembrie-2026). Protecția la închidere nu a fost verificată acolo.
 
 ## Selecția modelului și conversația Hermes prin Codex
 

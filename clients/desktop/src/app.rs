@@ -1045,12 +1045,16 @@ impl App {
         }
         ui.add_enabled_ui(self.session.is_none(), |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.engine, Engine::Freefall, "Freefall nativ");
+                ui.add_enabled_ui(Engine::Freefall.supports(MODELS[self.model].1), |ui| {
+                    ui.selectable_value(&mut self.engine, Engine::Freefall, "Freefall nativ");
+                })
+                .response
+                .on_disabled_hover_text("Qwen3.8 27B este disponibil doar cu Hermes Agent.");
                 ui.add_enabled_ui(Engine::HermesAgent.supports(MODELS[self.model].1), |ui| {
                     ui.selectable_value(&mut self.engine, Engine::HermesAgent, "Hermes Agent");
                 })
                 .response
-                .on_disabled_hover_text("Alege Qwen3-VL 8B sau 30B local ori Codex · ChatGPT.");
+                .on_disabled_hover_text("Alege un model Qwen local ori Codex · ChatGPT.");
             });
         })
         .response

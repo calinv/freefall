@@ -125,7 +125,7 @@ def trace(row, cmd, seq):
         details.append(
             token(
                 row.get("reason"),
-                "tail navigation unsupported duplicate limit premature stopped denied stale withdrawn invalid_text",
+                "tail navigation unsupported duplicate opposite limit premature stopped denied stale withdrawn invalid_text",
             )
         )
     print(*details)

@@ -11,8 +11,18 @@ import pytest
 from freefall.server import hermes_runtime as worker
 
 
-@pytest.mark.parametrize("extra", [None, "click 20 20", 'type "text"', "click 10 20"])
-def test_desktop_tool_and_screen_history(monkeypatch, extra):
+@pytest.mark.parametrize(
+    "extra,status",
+    [
+        (None, None),
+        ("click 20 20", None),
+        ('type "text"', None),
+        ("click 10 20", "blocked"),
+        ("click 10 20", "satisfied"),
+        ("click 10 20", "changed"),
+    ],
+)
+def test_desktop_tool_and_screen_history(monkeypatch, extra, status):
     registry = Mock()
     registry.get_definitions.return_value = [{"function": {"name": "freefall"}}]
     monkeypatch.setitem(sys.modules, "tools.registry", SimpleNamespace(registry=registry))
@@ -49,10 +59,13 @@ def test_desktop_tool_and_screen_history(monkeypatch, extra):
             assert "Nothing typed" in handler(dict(args, line="type 450 430", focused=True))
             assert "Blocked" in handler(dict(args, line="type", focused=False))
             tool("freefall", line="click 10 20\nclick 30 40")
+            for effect in (None, " ", "open the menu then select next item", "open, close", "bad\nverb"):
+                args = dict(state="visible", goal="open", line="click 10 20", effect=effect)
+                assert "not sent" in handler(args)
             send.assert_not_called()
             tool("freefall", line="inspect 10 20 30 40", plan=["Inspect", "Fill field"])
             assert messages[-1]["content"][-1]["image_url"]["url"].endswith(",detail")
-            tool("freefall", line="click 10 20", plan=["bad\ncaption"])
+            tool("freefall", line="click 10 20", plan=["bad\ncaption"], effect=" focus ")
             assert messages[-1]["content"][-1]["image_url"]["url"].endswith(",focused")
             tool("freefall", line="type", text="text", focused=True)
             assert "task" in messages[0]["content"]
@@ -61,7 +74,7 @@ def test_desktop_tool_and_screen_history(monkeypatch, extra):
             assert "after typing" in messages[-1]["content"][0]["text"]
             assert messages[-1]["content"][-1]["image_url"]["url"].endswith(",typed")
             if extra:
-                tool("freefall", line=extra)
+                tool("freefall", line=extra, effect="focus")
                 if extra == "click 10 20":
                     assert messages[-1]["content"][-1]["image_url"]["url"].endswith(",updated")
                     assert str(messages).count("data:image/") == 1
@@ -83,24 +96,26 @@ def test_desktop_tool_and_screen_history(monkeypatch, extra):
     if retry:
         replies[-1]["remaining"] = 1
         replies.append(
-            dict(type="result", status="blocked", message="duplicate", seq=4, remaining=1, image="updated", **frame)
+            dict(type="result", status=status, message="not sent", seq=4, remaining=1, image="updated", **frame)
         )
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(map(json.dumps, replies))))
     request = dict(
         type="run", task="task", model="qwen3-vl:8b-instruct", image="initial", seq=0, limit=3 if retry else 2, **frame
     )
-    if extra:
-        with pytest.raises(worker._Blocked):
+    if extra and status not in {"satisfied", "changed"}:
+        with pytest.raises(worker._Blocked) as blocked:
             worker._run(request, send)
+        # Exhausted actions are refused here. A block by the parent has no local code.
+        assert blocked.value.args == (None if status else "limit",)
     else:
         assert worker._run(request, send) == "OK"
     expected = [
         call(type="action", line="inspect 10 20 30 40", goal="requested change", plan=["Inspect", "Fill field"]),
-        call(type="action", line="click 10 20", goal="requested change"),
+        call(type="action", line="click 10 20", goal="requested change", effect="focus"),
         call(type="action", line='type "text"', goal="requested change"),
     ]
     if retry:
-        expected.append(call(type="action", line=extra, goal="requested change"))
+        expected.append(call(type="action", line=extra, goal="requested change", effect="focus"))
     assert send.call_args_list == expected
     close.assert_called_once_with()
 
@@ -147,3 +162,10 @@ def test_worker_rejects_mismatched_model_before_login(monkeypatch, tmp_path, clo
     with pytest.raises(ValueError):
         worker._run(request, Mock())
     options.assert_not_called()
+
+
+def test_qwen38_is_told_the_coordinate_scale_instead_of_the_image_size():
+    frame = dict(image="x", seq=3, width=960, height=540)
+    assert "960x540" in worker._screen(frame, "Task", "qwen3-vl:8b-instruct")[0]["text"]
+    text = worker._screen(frame, "Task", "qwen3.8:27b")[0]["text"]
+    assert "0 to 1000" in text and "960" not in text

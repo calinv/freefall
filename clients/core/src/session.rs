@@ -104,7 +104,10 @@ pub type VisualPointer = Box<
 pub type VisualResult = Box<dyn FnMut(&WireCommand, &CommandResult)>;
 pub type VisualMessage = Box<dyn FnMut(&str)>;
 
-const KEEP_FRAMES: usize = 16;
+/// Mappings only, no pixels. A local model can take over 20 s on its first
+/// answer while frames keep arriving; 256 cover about five minutes. Whether an
+/// old frame may still be acted on is checked elsewhere.
+const KEEP_FRAMES: usize = 256;
 const KEEP_TABLES: usize = 8;
 
 const POINTER_REFUSAL_HINT: &str =

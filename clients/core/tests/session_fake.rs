@@ -153,6 +153,22 @@ fn commands_inherit_the_batch_frame_unless_they_name_their_own() {
 }
 
 #[test]
+fn a_slow_answer_still_maps_to_the_frame_it_saw() {
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    for seq in 1..=40 {
+        assert!(c.capture_once().unwrap());
+        assert_eq!(brain.expect("media")["seq"], seq);
+        brain.expect(ev::FRAME_META);
+    }
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "late", "line": "click 10 20", "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    assert_eq!(r[0]["ok"], true, "{r:?}");
+}
+
+#[test]
 fn full_screen_dry_run_plans_and_posts_nothing() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert!(c.capture_once().unwrap());

@@ -108,6 +108,7 @@ impl Step {
         }
         match self.reason.as_deref() {
             Some("duplicate") => "Repetiție blocată",
+            Some("opposite") => "Stare deja atinsă",
             Some("invalid_text") => "Argumente de tastare invalide",
             Some("limit") => "Limită atinsă",
             Some("stale") => "Cadru expirat",

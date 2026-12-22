@@ -35,10 +35,12 @@ use std::{
 
 const QWEN_8B: &str = "ollama:qwen3-vl:8b-instruct";
 const QWEN_30B: &str = "ollama:qwen3-vl:30b-a3b-instruct";
+const QWEN_38: &str = "ollama:qwen3.8:27b";
 pub const CHATGPT: &str = "chatgpt:";
-pub const MODELS: [(&str, &str); 3] = [
+pub const MODELS: [(&str, &str); 4] = [
     ("Qwen3-VL 8B", QWEN_8B),
     ("Qwen3-VL 30B", QWEN_30B),
+    ("Qwen3.8 27B · Hermes", QWEN_38),
     ("Codex · ChatGPT", CHATGPT),
 ];
 
@@ -57,7 +59,11 @@ impl Engine {
     }
 
     pub fn supports(self, provider: &str) -> bool {
-        self != Self::HermesAgent || matches!(provider, QWEN_8B | QWEN_30B | CHATGPT)
+        match self {
+            // Only the Hermes worker states the coordinate scale Qwen3.8 needs.
+            Self::Freefall => provider != QWEN_38,
+            Self::HermesAgent => matches!(provider, QWEN_8B | QWEN_30B | QWEN_38 | CHATGPT),
+        }
     }
 }
 
@@ -696,7 +702,7 @@ impl Worker {
     }
     fn run(&self, provider: &str, requests: Receiver<Request>, limit: u8, log_commands: bool) -> Result<(), String> {
         if !self.ctl.engine.supports(provider) {
-            return Err("Hermes Agent acceptă Qwen3-VL 8B sau 30B local și Codex · ChatGPT.".into());
+            return Err("Motorul selectat nu acceptă acest model. Qwen3.8 27B necesită Hermes Agent.".into());
         }
         let port = TcpListener::bind(("127.0.0.1", 0))
             .and_then(|l| l.local_addr())
@@ -910,6 +916,8 @@ fn session_engines_restrict_hermes_to_supported_models() {
     assert_eq!(Engine::HermesAgent.env_value(), "agent");
     assert!(Engine::HermesAgent.supports("ollama:qwen3-vl:8b-instruct"));
     assert!(Engine::HermesAgent.supports("ollama:qwen3-vl:30b-a3b-instruct"));
+    assert!(Engine::HermesAgent.supports("ollama:qwen3.8:27b"));
+    assert!(!Engine::Freefall.supports("ollama:qwen3.8:27b"));
     assert!(!Engine::HermesAgent.supports("ollama:other"));
     assert!(Engine::HermesAgent.supports("chatgpt:"));
     assert!(!Engine::HermesAgent.supports("chatgpt:other"));

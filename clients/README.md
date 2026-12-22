@@ -281,6 +281,10 @@ in a separate Python 3.14 environment at `.scratch/hermes-venv`.
 
 **Local Qwen** requires Ollama on `127.0.0.1:11434`. Run
 `ollama pull qwen3-vl:8b-instruct` or use `qwen3-vl:30b-a3b-instruct`.
+For multi-step requests, `qwen3.8:27b` did best in our local synthetic tests.
+It uses about 18 GB of GPU memory and is available only with Hermes Agent.
+Start Ollama with `OLLAMA_CONTEXT_LENGTH=16384`. Two full HD screenshots and
+the instructions exceed 8192 tokens, and Ollama then rejects the request.
 The local worker has no automatic fallback to Codex.
 
 **Codex · ChatGPT** uses Hermes' `openai-codex` provider. Stop screen sharing

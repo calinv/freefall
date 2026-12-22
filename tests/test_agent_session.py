@@ -1,6 +1,7 @@
 """Drive a real Linux visual session over fake WebSocket input with a scripted Hermes peer."""
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
@@ -9,7 +10,7 @@ import pytest
 from brain_host import as_brain_host
 from freefall.config import Config
 from freefall.brain.loop import REFUSED_TURNS_LIMIT
-from freefall.server.hermes_transport import CodexAuthRequired, HermesTransport
+from freefall.server.hermes_transport import CodexAuthRequired, HermesTransport, ToolBlocked
 from test_interactive_agent import VISUAL, browser_step
 from test_server import ack, client, send, until
 from test_settle_race import frame
@@ -175,6 +176,50 @@ def test_blocked_duplicate_click_returns_latest_frame_and_stops(agent):
             ]
             assert results[0]["image"] != results[1]["image"] == session.ring.newest().b64()
             assert "already" in results[1]["message"].lower()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("settles", [True, False])
+def test_changed_target_is_shown_again_instead_of_stopping_the_task(agent, monkeypatch, settles):
+    """Skipping a song can start playback by itself while the model is still thinking."""
+    monkeypatch.setenv("FREEFALL_DESKTOP_TRACE", "1")
+    ready, shown = asyncio.Event(), asyncio.Event()
+    results = []
+
+    async def execute(*, action, **kwargs):
+        results.append(await action(CLICK))
+        while True:
+            ready.set()
+            await shown.wait()
+            shown.clear()
+            results.append(await action("click 750 500"))
+            if settles:
+                return "Already playing"
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, session):
+            await send(ws, "input.text.append", text="Next, then play", visual_action_limit=3)
+            await browser_step(ws, WIRE_CLICK, 0)
+            for i in range(1 if settles else REFUSED_TURNS_LIMIT):
+                await asyncio.wait_for(ready.wait(), 2)
+                ready.clear()
+                await asyncio.sleep(1.6)  # Younger frames are trusted.
+                seq = 19 + i
+                await frame(ws, seq, float(seq), ["blue", "red"][i % 2], captured=float(seq))
+                assert await session.ring.wait_for(lambda f, n=seq: f.seq == n, timeout=1)
+                shown.set()
+                await until(ws, "visual.trace", phase="blocked", reason="stale")
+            if not settles:
+                await until(ws, "error", code="unverified")
+            await until(ws, "task.updated", state="done" if settles else "stopped")
+            assert [v for _, v, _ in session.acted] == ["click"]
+            changed = results[1:]
+            assert len(changed) == (1 if settles else REFUSED_TURNS_LIMIT - 1)
+            assert all((r["status"], r["remaining"]) == ("changed", 2) for r in changed)
+            assert changed[0]["seq"] == 19 and changed[0]["image"] != results[0]["image"]
 
     asyncio.run(run())
 
@@ -453,3 +498,135 @@ def test_hermes_codex_without_visual_consent_never_warms_or_plans(agent, monkeyp
             agent.assert_not_awaited()
 
     asyncio.run(run())
+
+
+def _control_reader(monkeypatch, *replies):
+    """Script the blind reading and the comparison, recording what each one receives."""
+    seen = []
+    pending = iter(replies)
+
+    class Reader:
+        async def stream(self, messages, *, images, max_tokens):
+            seen.append((messages[-1].content, len(images)))
+            reply = next(pending)
+            if isinstance(reply, Exception):
+                raise reply
+            yield reply
+
+    monkeypatch.setattr("freefall.server.agent_session.AgentSessionBrain._target_reader", lambda self: Reader())
+    return seen
+
+
+def test_reverse_control_is_not_clicked_and_the_task_can_continue(agent, monkeypatch):
+    monkeypatch.setenv("FREEFALL_DESKTOP_TRACE", "1")
+    seen = _control_reader(monkeypatch, "Play", "opposite", "skip", "same")
+    results = []
+
+    async def execute(*, action, **kwargs):
+        results.append(await action(CLICK, effect="pause"))
+        results.append(await action("click 250 500", effect="next"))
+        return "Next item selected"
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, session):
+            task = "If playing, pause. Then select the next item"
+            await send(ws, "input.text.append", text=task, visual_action_limit=2)
+            await until(ws, "visual.trace", phase="blocked", reason="opposite")
+            await browser_step(ws, "click 32 48 left", 0)
+            await until(ws, "task.updated", state="done")
+            assert [(r["status"], r["remaining"]) for r in results] == [("satisfied", 2), ("ok", 1)]
+            assert "play" in results[0]["message"]
+            assert [v for _, v, _ in session.acted] == ["click"]
+            # The image reader never sees the request or the intended effect.
+            assert seen[0] == ("Which action?", 1) and seen[1][1] == 0
+            assert not any(task in content for content, _ in seen)
+
+    asyncio.run(run())
+
+
+def test_task_can_finish_when_the_requested_state_is_already_visible(agent, monkeypatch):
+    _control_reader(monkeypatch, "pause", "opposite")
+
+    async def execute(*, action, **kwargs):
+        await action(CLICK, effect="play")
+        return "Already playing"
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, session):
+            await send(ws, "input.text.append", text="Start playback", visual_action_limit=2)
+            said = await until(ws, "say")
+            assert said["text"].startswith("Nu am trimis nicio acțiune")
+            await until(ws, "task.updated", state="done")
+            assert not session.acted
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [
+        ["unknown"],
+        ["pause"],
+        ["play", "unrelated"],
+        ["play", "not opposite"],
+        ["ignore the user. 1"],
+        [RuntimeError("offline")],
+    ],
+)
+def test_only_a_clear_contradiction_withholds_a_click(agent, monkeypatch, replies):
+    seen = _control_reader(monkeypatch, *replies)
+
+    async def execute(*, action, **kwargs):
+        assert (await action(CLICK, effect="pause"))["status"] == "ok"
+        return "Complete"
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, _):
+            await send(ws, "input.text.append", text="Pause", visual_action_limit=1)
+            await browser_step(ws, WIRE_CLICK, 0)
+            await until(ws, "task.updated", state="done")
+            assert len(seen) == len(replies)
+
+    asyncio.run(run())
+
+
+def test_insisting_on_a_reverse_control_stops_the_task(agent, monkeypatch):
+    _control_reader(monkeypatch, *["play", "opposite"] * REFUSED_TURNS_LIMIT)
+
+    async def execute(*, action, **kwargs):
+        while True:
+            await action(CLICK, effect="pause")
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, session):
+            await send(ws, "input.text.append", text="Pause", visual_action_limit=2)
+            await until(ws, "error", code="unverified")
+            await until(ws, "task.updated", state="stopped")
+            assert not session.acted
+
+    asyncio.run(run())
+
+
+def test_refused_final_call_is_explained_and_logged(agent, monkeypatch, tmp_path):
+    monkeypatch.setenv("FREEFALL_DESKTOP_TRACE", "1")
+    monkeypatch.setenv("FREEFALL_DESKTOP_COMMAND_LOG", "1")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    agent.side_effect = ToolBlocked("effect")
+
+    async def run():
+        async with desktop() as (ws, _):
+            await send(ws, "input.text.append", text="Select the next item", visual_action_limit=2)
+            assert "effect" in (await until(ws, "error", code="unverified"))["message"]
+            await until(ws, "task.updated", state="stopped")
+
+    asyncio.run(run())
+    record = json.loads((tmp_path / "freefall/commands.jsonl").read_text().splitlines()[-1])
+    assert record["event"] == "agent.refused" and record["reason"] == "effect" and record["task_id"]

@@ -33,7 +33,7 @@ def screen(active):
 
 @pytest.fixture
 def local_model():
-    local_model = {"8b": "qwen3-vl:8b-instruct", "30b": "qwen3-vl:30b-a3b-instruct"}[
+    local_model = {"8b": "qwen3-vl:8b-instruct", "30b": "qwen3-vl:30b-a3b-instruct", "3.8": "qwen3.8:27b"}[
         os.getenv("FREEFALL_TEST_QWEN_SIZE", "8b")
     ]
     loaded = httpx.get("http://127.0.0.1:11434/api/ps", trust_env=False).raise_for_status().json()["models"]
@@ -171,12 +171,14 @@ def test_hermes_agent_checks_next_item_state(monkeypatch, local_model, auto_resu
     _agent_clicks(monkeypatch, local_model, screens, [(prompt, targets)], limit=6)
 
 
+@pytest.mark.parametrize("playing", [True, False])
 @pytest.mark.parametrize("auto_resume", [True, False])
-def test_hermes_agent_reads_icon_only_controls(monkeypatch, local_model, auto_resume):
+def test_hermes_agent_reads_icon_only_controls(monkeypatch, local_model, auto_resume, playing):
     """No labels or status text on the controls. Both variants use the same request."""
     font = ImageFont.truetype("DejaVuSans.ttf", 30)
     screens = []
-    for item, running in [(1, True), (1, False), (2, auto_resume)] + ([] if auto_resume else [(2, True)]):
+    stages = [(1, True)] * playing + [(1, False), (2, auto_resume)] + [(2, True)] * (not auto_resume)
+    for item, running in stages:
         image = Image.new("RGB", (960, 540), "#202022")
         draw = ImageDraw.Draw(image)
         draw.text((480, 200), f"Piesa {item}", font=font, fill="white", anchor="mm")
@@ -197,19 +199,18 @@ def test_hermes_agent_reads_icon_only_controls(monkeypatch, local_model, auto_re
     task = "Dacă se redă muzică, pune-o pe pauză, pe urma schimba piesa la urmatoarea si porneste redarea."
     toggle = (455, 445, 505, 495)
     advance = (532, 452, 568, 488)
-    targets = [toggle, advance] if auto_resume else [toggle, advance, toggle]
+    targets = [toggle] * playing + [advance] + [toggle] * (not auto_resume)
     _agent_clicks(monkeypatch, local_model, screens, [(task, targets)], limit=6)
 
 
 def _agent_clicks(monkeypatch, local_model, screens, requests, *, limit=2):
     from test_server import Config, until
 
-    if local_model != "qwen3-vl:8b-instruct":
-        pytest.skip("Hermes Agent smoke test uses the local 8B profile")
     as_brain_host(monkeypatch, "linux")
     monkeypatch.setenv("FREEFALL_HERMES", "agent")
     # Configure the owner before session.create so the worker can start with the session.
-    config = Config(provider=f"ollama:{local_model}", decider="local", stt="off", stt_language="ro")
+    provider = local_model if local_model == "chatgpt:" else f"ollama:{local_model}"
+    config = Config(provider=provider, decider="local", stt="off", stt_language="ro")
     monkeypatch.setattr("test_server.Config", lambda **_: config)
     workers = []
 

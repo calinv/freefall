@@ -301,6 +301,7 @@ impl Journal {
                         "navigation",
                         "unsupported",
                         "duplicate",
+                        "opposite",
                         "invalid_text",
                         "limit",
                         "premature",
