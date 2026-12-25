@@ -860,7 +860,7 @@ impl App {
                     for (mode, title, hint) in [
                         (RunMode::Step, "Pas cu pas", "Confirmi fiecare acțiune și vezi cadrele în memorie."),
                         (RunMode::Debug, "Debug", "Vezi cadrele și mișcarea cursorului în memorie. Pentru salvarea jurnalelor, bifează Jurnal comenzi înainte de autorizare."),
-                        (RunMode::Auto, "Auto", "Vezi pașii fără imagini. Trecerea la Auto șterge istoricul din memorie."),
+                        (RunMode::Auto, "Auto", "Vezi pașii fără imagini. Scrie text fără aprobare. Trecerea la Auto șterge istoricul din memorie."),
                     ] {
                         let response = ui.selectable_value(&mut self.mode, mode, title);
                         if response.changed() && mode == RunMode::Auto {

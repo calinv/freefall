@@ -12,7 +12,7 @@ use freefall_client_core::{
     consent::{self, Gate},
     owner,
     plan::PlannedEvent,
-    protocol::{Envelope, Mode, VisualResolve, VisualResolved},
+    protocol::{ConfirmRequest, Envelope, Mode, VisualResolve, VisualResolved},
     runner::{self, Args},
     safety::{Decision, EVENT_TAG, InputArbiter, KillSwitch, UserEventKind},
     session::UserMonitor,
@@ -139,6 +139,18 @@ fn action_prompt(
         ));
     }
     Ok((pause || (mode == RunMode::Step && !agreed)).then_some("Permiți această acțiune?"))
+}
+
+/// Auto writes without asking. Everything else Brain wants confirmed still
+/// asks, and so does text with Enter or Tab, which can submit or press a control.
+/// `typing` is the command Brain last announced as plain typing.
+fn writes_without_asking(mode: RunMode, typing: Option<&str>, request: &ConfirmRequest) -> bool {
+    mode == RunMode::Auto
+        && typing.is_some()
+        && request.cmd_id.as_deref() == typing
+        // Brain quotes the text and escapes control characters.
+        && !["\\n", "\\r", "\\t"].iter().any(|key| request.summary.contains(key))
+        && !request.summary.chars().any(char::is_control)
 }
 
 pub enum Request {
@@ -386,6 +398,7 @@ impl Session {
                 desktop,
                 window_region: Rc::default(),
                 task: Rc::default(),
+                typing: Rc::default(),
                 evidence: Rc::default(),
             };
             let result = worker.run(provider, requests, limit, log_commands);
@@ -421,6 +434,7 @@ struct Worker {
     ctl: Arc<Control>,
     monitor: Rc<RefCell<UserMonitor>>,
     task: Rc<RefCell<Task>>,
+    typing: Rc<RefCell<Option<String>>>,
     evidence: Rc<RefCell<Evidence>>,
     selection: Selection,
     desktop: String,
@@ -621,6 +635,9 @@ impl Worker {
         let approved = Rc::new(RefCell::new(None));
         let confirmed = approved.clone();
         c.visual_confirm = Some(Box::new(move |r| {
+            if writes_without_asking(w.task.borrow().mode, w.typing.borrow().as_deref(), r) {
+                return true;
+            }
             let yes = w.ask(Kind::Action, &r.summary);
             w.journal.approval(r.cmd_id.as_deref(), yes);
             if yes {
@@ -776,6 +793,10 @@ impl Worker {
                 let w = self.clone();
                 hooks.visual_message = Some(Box::new(move |raw| {
                     if let Some(event) = visual_event(raw, &w.journal) {
+                        if let Event::Trace(step) = &event {
+                            let plain = step.verb == "type" && step.reason.is_none();
+                            *w.typing.borrow_mut() = plain.then(|| step.cmd_id.clone());
+                        }
                         w.out.emit(event)
                     }
                 }));
@@ -934,6 +955,28 @@ fn exhausted_budgets_block_success_messages() {
         request_status("say: interactive action limit reached".into()),
         Some(Event::Status(_))
     ));
+}
+
+#[test]
+fn only_auto_writes_without_asking() {
+    let ask = |id: Option<&str>, summary: &str| ConfirmRequest {
+        confirm_id: "one".into(),
+        cmd_id: id.map(Into::into),
+        summary: summary.into(),
+        countdown_s: 60.,
+    };
+    let text = ask(Some("c_2"), r#"type "Salut din Freefall""#);
+    assert!(writes_without_asking(RunMode::Auto, Some("c_2"), &text));
+    for mode in [RunMode::Debug, RunMode::Step] {
+        assert!(!writes_without_asking(mode, Some("c_2"), &text));
+    }
+    // A click or key is announced with another verb, so no typing is on record.
+    assert!(!writes_without_asking(RunMode::Auto, None, &ask(Some("c_2"), "press return")));
+    assert!(!writes_without_asking(RunMode::Auto, None, &ask(None, "click 10 10 left")));
+    assert!(!writes_without_asking(RunMode::Auto, Some("c_1"), &text));
+    for summary in [r#"type "ls\n""#, r#"type "Ana\t ""#, "type \"a\nb\""] {
+        assert!(!writes_without_asking(RunMode::Auto, Some("c_2"), &ask(Some("c_2"), summary)));
+    }
 }
 
 #[test]

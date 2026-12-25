@@ -132,7 +132,9 @@ jpeg-decoder to display the frames already sent to the brain.
    Use **Urmărește** to return to the newest frame.
    **Pas cu pas** asks before each input. Switching to **Auto** clears
    the on-screen history and stops retaining preview images. All three keep the safety checks and the
-   chosen action limit. Approval prompts can display the actual text.
+   chosen action limit. **Auto** types text without asking, unless it contains
+   Enter or Tab. **Debug** and **Pas cu pas** still ask. Other approvals, such
+   as Enter or closing a window, apply in every mode and can display the actual text.
    **Arată textul scris** also shows future typed text in history.
    Screenshots can contain sensitive text regardless of that setting.
 5. Freefall minimizes during a request to avoid capturing its own
