@@ -120,6 +120,41 @@ def test_hermes_typing_rejects_stray_coordinates_and_preserves_literals(agent, m
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "before,allowed",
+    [
+        (["click 450 430", "press ctrl+a"], True),
+        (["press ctrl+a"], False),  # nothing was focused
+        (["click 450 430", "press ctrl+c"], False),
+        (["click 450 430", "press escape", "press ctrl+a"], False),
+    ],
+)
+def test_select_all_keeps_the_focus_of_a_clicked_field(agent, before, allowed):
+    """A new folder dialog arrives with a name that must be replaced, not extended."""
+    replies = []
+
+    async def execute(*, action, **kwargs):
+        for line in before:
+            assert (await action(line))["status"] == "ok"
+        replies.append((await action('type "Arhiva"'))["status"])
+        return "Done"
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, session):
+            await send(ws, "input.text.append", text="Name it Arhiva", visual_action_limit=5)
+            for index in range(len(before) + allowed):
+                (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+                await ack(ws, cmd)
+                await frame(ws, 18 + index, 1.5 + index, ["blue", "red", "green"][index % 3], captured=1.5 + index)
+            await until(ws, "task.updated", state="done" if allowed else "stopped")
+            assert replies == ["ok" if allowed else "blocked"]
+            assert ("type" in [v for _, v, _ in session.acted]) == allowed
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("final_color,restored", [("white", True), ("red", False), ("blue", False)])
 def test_agent_reports_restored_click_area_without_changing_the_action_budget(agent, final_color, restored):
     results = []
@@ -630,3 +665,37 @@ def test_refused_final_call_is_explained_and_logged(agent, monkeypatch, tmp_path
     asyncio.run(run())
     record = json.loads((tmp_path / "freefall/commands.jsonl").read_text().splitlines()[-1])
     assert record["event"] == "agent.refused" and record["reason"] == "effect" and record["task_id"]
+
+
+@pytest.mark.parametrize(
+    "provider,line,point",
+    [
+        ("ollama:qwen3.8:27b", "click 100 48", (100, 48)),  # pixels of the 128x96 screenshot
+        ("ollama:qwen3.8:27b", "click 500 500", None),  # outside it, so never sent
+        (f"ollama:{MODEL}", "click 500 500", (64, 48)),
+    ],
+)
+def test_only_qwen38_commands_are_read_as_pixels(agent, monkeypatch, provider, line, point):
+    monkeypatch.setattr("freefall.server.agent_session.AgentSessionBrain._target_reader", lambda self: None)
+    replies = []
+
+    async def execute(*, action, **kwargs):
+        replies.append((await action(line))["status"])
+        return "Done"
+
+    agent.side_effect = execute
+
+    async def run():
+        async with desktop() as (ws, session):
+            session.cfg.provider = provider
+            await send(ws, "input.text.append", text="Press the button", visual_action_limit=1)
+            if point:
+                (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+                assert cmd["line"].startswith(f"click {point[0]} {point[1]}")
+                await ack(ws, cmd)
+                await frame(ws, 18, 1.5, "red", captured=1.5)
+            await until(ws, "task.updated", state="done" if point else "stopped")
+            assert replies == ["ok" if point else "blocked"]
+            assert len(session.acted) == bool(point)
+
+    asyncio.run(run())

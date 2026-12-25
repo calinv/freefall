@@ -19,6 +19,8 @@ HERMES_MODELS = {
     "ollama:qwen3.8:27b": "qwen3.8:27b",
     CODEX_MODEL: CODEX_MODEL,
 }
+# Commands in screenshot pixels. The other models answer on a 0 to 1000 grid.
+PIXEL_MODELS = {"qwen3.8:27b"}
 # Fixed codes for calls the worker refused before they reached Brain.
 REFUSALS = {"caption", "line", "verb", "limit", "focus", "text", "effect"}
 

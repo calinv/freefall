@@ -1,5 +1,6 @@
 """Private JSON-lines worker. Only the parent can authorize and execute desktop input."""
 
+import copy
 import json
 import logging
 import os
@@ -19,7 +20,8 @@ Read the current state from the LAST screen. A toggle shows the action available
 If the desired state is already visible, leave it unchanged. If all goals are met, answer now
 without another tool call. Use inspect for ambiguous icons or observe for a delayed transition.
 Before typing, click the intended field then check for visible caret or focus in the new screenshot.
-Only then set focused=true. Stop if uncertain. When done, blocked without a safe alternative or
+Only then set focused=true. To replace text already in the field, press ctrl+a after that click, then type.
+Stop if uncertain. When done, blocked without a safe alternative or
 out of actions, give a short factual summary in the user's language. Never claim unverified success."""
 
 _SCHEMA = {
@@ -125,9 +127,22 @@ def _codex_options():
     )
 
 
+def _schema(model):
+    # Qwen3.8 kept switching scale between near-identical screens when asked for
+    # a 0 to 1000 range. PIXEL_MODELS in hermes_transport.py must match.
+    if model != "qwen3.8:27b":
+        return _SCHEMA
+    schema = copy.deepcopy(_SCHEMA)
+    schema["description"] = (
+        "Perform one desktop action and get the next screenshot. "
+        "Coordinates are pixels of the latest full screenshot, origin top left."
+    )
+    schema["parameters"]["properties"]["line"]["description"] += " X Y are pixels."
+    return schema
+
+
 def _screen(frame, text, model=None):
-    # Qwen3.8 answers in pixels as soon as it is told the image size.
-    size = "x and y range from 0 to 1000" if model == "qwen3.8:27b" else f"{frame['width']}x{frame['height']}"
+    size = f"{frame['width']}x{frame['height']}" + (" pixels" if model == "qwen3.8:27b" else "")
     content = [{"type": "text", "text": f"{text}\nScreen {frame['seq']} ({size})"}]
     for key in ("image", "zoom"):
         if key in frame:
@@ -295,7 +310,7 @@ def _run(request, send):
                     label = (
                         "Click sent. Check the current screen before continuing. If the requested field now "
                         "has focus, do not click it again. Use line=type, text=the exact requested value and "
-                        "focused=true. Otherwise continue with the next outstanding step or finish."
+                        "focused=true. If the field holds other text to replace, press ctrl+a first. Otherwise continue with the next outstanding step or finish."
                     )
                 else:
                     label = (
@@ -307,7 +322,7 @@ def _run(request, send):
                 messages.append({"role": "user", "content": _screen(frame, label, model)})
                 frame = None
 
-    registry.register("freefall", "freefall", _SCHEMA, desktop)
+    registry.register("freefall", "freefall", _schema(model), desktop)
     agent = DesktopAgent(
         **options,
         enabled_toolsets=[],

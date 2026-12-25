@@ -14,7 +14,7 @@ from ..tasks.execution import Execution
 from .command_log import log_command
 from .conditional import ConditionalInput, reverse_action
 from .dispatch import SessionExecutor, stale
-from .hermes_transport import CODEX_MODEL, HERMES_MODELS, CodexAuthRequired, ToolBlocked, observation
+from .hermes_transport import CODEX_MODEL, HERMES_MODELS, PIXEL_MODELS, CodexAuthRequired, ToolBlocked, observation
 
 _TARGET_TIMEOUT = 15
 
@@ -39,9 +39,10 @@ class AgentSessionBrain(SessionExecutor):
         self.executor.focus_current = self._focus_current
         self._after_input = None
         self._previous_click = None
-        self._click_grid = None
+        self._click_point = None
         self._duplicate_blocks = 0
         self._stale_turns = 0
+        self._selected_all = False
         self._already_set = False
         self._display_plan = None
         self._display_goal = None
@@ -92,6 +93,10 @@ class AgentSessionBrain(SessionExecutor):
                 before, after = before.crop(box), after.crop(box)
             delta = ImageChops.difference(before.convert("RGB"), after.convert("RGB")).convert("L")
             return sum(delta.histogram()[32:]) <= 64
+
+    def _has_focus_action(self):
+        # Selecting the text of a field that was just focused keeps its focus.
+        return super()._has_focus_action() or self._selected_all
 
     async def _verify_focus(self, frame):
         # The tool also requires Hermes to confirm visible focus on the new image.
@@ -151,12 +156,12 @@ class AgentSessionBrain(SessionExecutor):
         # canonical string is safe, with no trailing or leading arguments.
         if line != "type " + quote(text):
             return False
-        if self._click_grid is None or text in self.task:
+        if self._click_point is None or text in self.task:
             return True
         # Also catch a model copying its last pointer location *inside* the
         # value. Do not silently remove numbers from the user's literal.
         tokens = text.split()
-        return tuple(tokens[:2]) != self._click_grid and tuple(tokens[-2:]) != self._click_grid
+        return tuple(tokens[:2]) != self._click_point and tuple(tokens[-2:]) != self._click_point
 
     def _target_reader(self):
         # Codex would spend the user's subscription on every click.
@@ -195,7 +200,9 @@ class AgentSessionBrain(SessionExecutor):
         if line == "observe":
             self._frame = self.ring.newest()
             return self._result("ok", "Latest available screenshot.")
-        parsed = parse_line(line, width=GRID + 1, height=GRID + 1)
+        pixels = self._agent_model in PIXEL_MODELS
+        width, height = (frame.width, frame.height) if pixels else (GRID + 1, GRID + 1)
+        parsed = parse_line(line, width=width, height=height)
         if not isinstance(parsed, Command) or parsed.verb not in {
             "click",
             "double",
@@ -207,9 +214,10 @@ class AgentSessionBrain(SessionExecutor):
             "inspect",
         }:
             return self._block("Invalid tool input. Use one supported command.")
-        cmd = grid_to_frame(parsed, frame.width, frame.height)
+        cmd = parsed if pixels else grid_to_frame(parsed, frame.width, frame.height)
         if cmd.verb == "inspect":
             self._inspect(cmd, frame)
+            self.visual_log(f"Hermes Agent · {cmd.raw} · frame #{frame.seq}")
             if not self.extra_images:
                 return self._block("Cannot zoom into this region.")
             return self._result("ok", "Zoom from the same screen.", zoom=self.extra_images.pop().b64())
@@ -270,15 +278,17 @@ class AgentSessionBrain(SessionExecutor):
         if self._last_mutating_cmd is not cmd or self.executor.s.sent_cmd_id != timing.extra.get("cmd_id"):
             raise _Stopped
         self.execution.record_action(self._seq_at_mutation)
+        select_all = cmd.verb == "press" and tuple(cmd.args["keys"]) in {("ctrl", "a"), ("control", "a")}
+        self._selected_all = select_all and self._has_focus_action()
         self.last_visual = cmd.verb, cmd.args
         self._frame = await self._observe_action(require_capture_time=True)
         self._check(self._frame)
         self._after_input = self._frame
         restored = self._previous_click is not None and self._previous_click.restored(self._frame)
         self._previous_click = None
-        self._click_grid = None
+        self._click_point = None
         if cmd.verb == "click":
-            self._click_grid = (str(parsed.args["x"]), str(parsed.args["y"]))
+            self._click_point = (str(parsed.args["x"]), str(parsed.args["y"]))
             self._previous_click = ConditionalInput.planned(frame, cmd)
             self._previous_click.observe(self._frame)
         self._duplicate_blocks = 0

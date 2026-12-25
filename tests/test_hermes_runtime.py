@@ -164,8 +164,13 @@ def test_worker_rejects_mismatched_model_before_login(monkeypatch, tmp_path, clo
     options.assert_not_called()
 
 
-def test_qwen38_is_told_the_coordinate_scale_instead_of_the_image_size():
+def test_only_qwen38_is_asked_for_pixels():
+    from freefall.server.hermes_transport import HERMES_MODELS, PIXEL_MODELS
+
     frame = dict(image="x", seq=3, width=960, height=540)
-    assert "960x540" in worker._screen(frame, "Task", "qwen3-vl:8b-instruct")[0]["text"]
-    text = worker._screen(frame, "Task", "qwen3.8:27b")[0]["text"]
-    assert "0 to 1000" in text and "960" not in text
+    for model in HERMES_MODELS.values():
+        pixels = model in PIXEL_MODELS
+        assert ("(960x540 pixels)" in worker._screen(frame, "Task", model)[0]["text"]) == pixels
+        assert ("pixels" in worker._schema(model)["description"]) == pixels
+        assert ("0 to 1000" in worker._schema(model)["description"]) != pixels
+    assert PIXEL_MODELS == {"qwen3.8:27b"}
