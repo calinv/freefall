@@ -307,6 +307,22 @@ FREEFALL_TEST_OLLAMA=1 FREEFALL_TEST_QWEN_SIZE=8b .venv/bin/python -m pytest -o 
 To test the Codex path offline with a simulated login and responses, run
 `FREEFALL_HERMES_OFFLINE_TEST=1 .venv/bin/python -m pytest -o addopts="" -q tests/test_hermes_codex_offline.py`.
 
+To measure how often short tasks succeed in real applications, build
+`freefall-linux`, start Ollama with Qwen3.8 27B and run:
+
+```bash
+.venv/bin/python scripts/reliability.py --runs 5
+```
+
+It repeats seven tasks in Kate, Dolphin and Firefox on a private X11 display
+with its own KWin and home folder. It needs `xvfb-run`, `dbus-run-session`,
+`kwin_x11` and the three applications, and does not touch your desktop. Use
+`--only kate-scrie` for a single task. Results are judged from files and window
+titles, never from the model's answer. The report, logs and screenshots of
+failed runs are saved in `.scratch/reliability/`. Close and Enter approvals are
+granted automatically on this test data and counted in the report. This uses
+the console client, so it does not cover the desktop window or Wayland.
+
 Start `clients/linux/scripts/desktop.sh`, choose the desired model
 and **Hermes Agent**, then authorize the intended monitor and window.
 Brain starts a private worker on the first request. Each request gets
