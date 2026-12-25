@@ -330,6 +330,8 @@ def attempt(scenario, number, brain, client, output):
             app = subprocess.Popen(
                 scenario.start(folder),
                 cwd=folder,
+                # Applications remember window size and recent files. Forget them after each run.
+                env={**os.environ, **{f"XDG_{kind}_HOME": str(folder / kind) for kind in ("CONFIG", "STATE", "CACHE")}},
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
