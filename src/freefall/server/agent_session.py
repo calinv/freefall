@@ -14,6 +14,7 @@ from ..tasks.execution import Execution
 from .command_log import log_command
 from .conditional import ConditionalInput, reverse_action
 from .dispatch import SessionExecutor, stale
+from .observation import opened_editor, opened_region
 from .hermes_transport import CODEX_MODEL, HERMES_MODELS, PIXEL_MODELS, CodexAuthRequired, ToolBlocked, observation
 
 _TARGET_TIMEOUT = 15
@@ -43,6 +44,9 @@ class AgentSessionBrain(SessionExecutor):
         self._duplicate_blocks = 0
         self._stale_turns = 0
         self._selected_all = False
+        # Area opened by the last key press, until it is checked once.
+        self._opened = None
+        self._dialog_focus = False
         self._already_set = False
         self._display_plan = None
         self._display_goal = None
@@ -96,7 +100,24 @@ class AgentSessionBrain(SessionExecutor):
 
     def _has_focus_action(self):
         # Selecting the text of a field that was just focused keeps its focus.
-        return super()._has_focus_action() or self._selected_all
+        return super()._has_focus_action() or self._selected_all or self._dialog_focus
+
+    async def _check_opened(self):
+        """Accept a dialog opened by the last key press only if a separate reading sees its field focused."""
+        box, self._opened = self._opened, None
+        reader = self._target_reader()
+        # The first capture can precede the end of the dialog's animation. Read the
+        # newest one, unless something as large as another dialog changed since.
+        latest = self.ring.newest()
+        if reader is None or opened_region(self._after_input, latest):
+            return
+        try:
+            async with asyncio.timeout(_TARGET_TIMEOUT):
+                self._dialog_focus = await opened_editor(reader, latest, box)
+            self._after_input = latest
+        except Exception as exc:
+            self.visual_log(f"Hermes Agent · dialog not read · {type(exc).__name__}")
+        self.visual_log(f"Hermes Agent · dialog field focused={self._dialog_focus}")
 
     async def _verify_focus(self, frame):
         # The tool also requires Hermes to confirm visible focus on the new image.
@@ -241,6 +262,13 @@ class AgentSessionBrain(SessionExecutor):
             return self._block("No actions remaining.")
         if changed := await self._changed(cmd, timing, frame):
             return changed
+        if cmd.verb == "type" and self._opened and not self._has_focus_action():
+            # _focus_current still requires the screen to match the one read here.
+            await self._check_opened()
+            self._check(frame)
+            self._check(self.ring.newest())
+            # A moving screen gets the usual request to click first, not the end of the task.
+            self._dialog_focus = self._dialog_focus and self._focus_current(frame)
         if offered := await self._reverse_action(frame, cmd, effect):
             await self._trace(cmd, timing, frame, reason="opposite")
             self._duplicate_blocks += 1
@@ -284,6 +312,8 @@ class AgentSessionBrain(SessionExecutor):
         self._frame = await self._observe_action(require_capture_time=True)
         self._check(self._frame)
         self._after_input = self._frame
+        self._dialog_focus = False
+        self._opened = opened_region(frame, self._frame) if cmd.verb == "press" else None
         restored = self._previous_click is not None and self._previous_click.restored(self._frame)
         self._previous_click = None
         self._click_point = None

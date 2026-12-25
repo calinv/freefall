@@ -55,6 +55,9 @@ def test_desktop_tool_and_screen_history(monkeypatch, extra, status):
             tool("freefall", line='- type "text"')
             tool("freefall", line='type "text"', focused="true")
             handler = registry.register.call_args.args[3]
+            # The model must learn that nothing ran and which argument is missing.
+            refused = handler(dict(state="visible", line="press ctrl+n"))
+            assert refused.startswith("Not sent. Missing argument: goal.")
             args = dict(state="visible", goal="enter value", text="Luca")
             assert "Nothing typed" in handler(dict(args, line="type 450 430", focused=True))
             assert "Blocked" in handler(dict(args, line="type", focused=False))

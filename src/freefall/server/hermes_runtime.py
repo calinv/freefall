@@ -21,6 +21,7 @@ If the desired state is already visible, leave it unchanged. If all goals are me
 without another tool call. Use inspect for ambiguous icons or observe for a delayed transition.
 Before typing, click the intended field then check for visible caret or focus in the new screenshot.
 Only then set focused=true. To replace text already in the field, press ctrl+a after that click, then type.
+If your last key press opened a dialog whose text field already has focus, type directly without clicking.
 Stop if uncertain. When done, blocked without a safe alternative or
 out of actions, give a short factual summary in the user's language. Never claim unverified success."""
 
@@ -195,8 +196,13 @@ def _run(request, send):
 
     def desktop(args):
         nonlocal remaining, frame, unresolved, last_click_state, refusal
-        if not all(isinstance(args.get(key), str) and args[key].strip() for key in ("state", "goal")):
-            return refuse("caption", "Describe the visible state and the remaining goal before acting.")
+        missing = [key for key in ("state", "goal") if not isinstance(args.get(key), str) or not args[key].strip()]
+        if missing:
+            return refuse(
+                "caption",
+                f"Not sent. Missing argument: {' and '.join(missing)}. Describe the visible state and the remaining "
+                "goal before acting. Send this one command again with every required argument, then wait for its result.",
+            )
         line = args.get("line")
         if not isinstance(line, str):
             return refuse("line", "Provide one printable command.")

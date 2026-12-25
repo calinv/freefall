@@ -699,3 +699,120 @@ def test_only_qwen38_commands_are_read_as_pixels(agent, monkeypatch, provider, l
             assert len(session.acted) == bool(point)
 
     asyncio.run(run())
+
+
+def dialog_frame(seq, extra=False, icon=False):
+    """A dark screen, with a dialog from frame 19 on."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    img = Image.new("RGB", (640, 480), "black")
+    if seq > 18:
+        img.paste("white", (100, 100, 500, 300))
+    if icon:
+        img.paste("blue", (460, 150, 480, 170))
+    if extra:
+        img.paste("red", (0, 400, 300, 480))
+    buf = BytesIO()
+    img.save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def test_opened_region_ignores_a_redraw_of_the_window_behind():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from freefall.server.observation import opened_region
+    from freefall.types import Frame
+
+    def shot(*areas):
+        img = Image.new("RGB", (1920, 1080), "black")
+        for box in areas:
+            img.paste("white", box)
+        buf = BytesIO()
+        img.save(buf, "JPEG")
+        return Frame(buf.getvalue(), 1920, 1080, 0.0)
+
+    title, dialog = (20, 20, 900, 40), (600, 400, 1240, 650)
+    box = opened_region(shot(), shot(title, dialog))
+    assert all(abs(a - b) <= 8 for a, b in zip(box, dialog, strict=True))
+    assert opened_region(shot(), shot(title)) is None
+    assert opened_region(shot(), shot()) is None
+
+
+@pytest.mark.parametrize(
+    "case,allowed",
+    [
+        ("focused", True),
+        ("button", False),
+        ("unreadable", False),
+        ("no reader", False),  # Codex never spends an extra call on this
+        ("small change", False),
+        ("animated", True),  # a small part of the dialog appears late
+        ("another dialog", False),
+        ("changed during check", False),
+        ("other key after", False),
+    ],
+)
+def test_typing_into_a_dialog_opened_by_a_key(agent, monkeypatch, case, allowed):
+    from test_server import HEADER
+
+    reads, sockets = [], []
+
+    async def read(reader, frame, box):
+        reads.append(box)
+        if case == "changed during check":
+            await show(sockets[0], 30, 3.0, dialog_frame(30, icon=True))
+            await asyncio.sleep(0.1)
+        if case == "unreadable":
+            raise OSError
+        return case != "button"
+
+    session_class = "freefall.server.agent_session.AgentSessionBrain._target_reader"
+    monkeypatch.setattr(session_class, lambda self: None if case == "no reader" else object())
+    monkeypatch.setattr("freefall.server.agent_session.opened_editor", read)
+    ready = asyncio.Event()
+    keys = ["press ctrl+shift+n", "press shift"] if case == "other key after" else ["press ctrl+shift+n"]
+    replies = []
+
+    async def execute(*, action, **kwargs):
+        for line in keys:
+            assert (await action(line))["status"] == "ok"
+        ready.set()
+        await asyncio.sleep(0.1)
+        replies.append((await action('type "Arhiva"'))["status"])
+        return "Done"
+
+    agent.side_effect = execute
+
+    async def show(ws, seq, t, jpeg):
+        await ws.send(HEADER.pack(1, t, seq) + jpeg)
+        await send(ws, "media.frame.meta", seq=seq, display=7, captured=t)
+
+    async def run():
+        async with desktop() as (ws, session):
+            sockets.append(ws)
+            await show(ws, 18, 1.0, dialog_frame(18))
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="Create a folder named Arhiva", visual_action_limit=4)
+            for index in range(len(keys)):
+                (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+                await ack(ws, cmd)
+                seq = 19 + index
+                await show(ws, seq, 1.5 + index, dialog_frame(18 if case == "small change" else seq))
+            await asyncio.wait_for(ready.wait(), 5)
+            if case in {"animated", "another dialog"}:
+                await show(ws, 30, 3.0, dialog_frame(30, extra=case == "another dialog", icon=True))
+            if allowed:
+                (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+                assert cmd["line"] == 'type "Arhiva"'
+                await ack(ws, cmd)
+                await show(ws, 40, 4.0, dialog_frame(40, extra=True))
+            await until(ws, "task.updated", state="done" if allowed else "stopped")
+            assert replies == ["ok" if allowed else "blocked"]
+            assert ("type" in [v for _, v, _ in session.acted]) == allowed
+            assert len(reads) == (case not in {"no reader", "small change", "other key after", "another dialog"})
+
+    asyncio.run(run())
