@@ -493,3 +493,65 @@ def test_show_switches_between_two_windows_by_identity_without_closing_either(mo
         assert result["region"] == region and state["active"] == expected
         assert {w["id"] for w in state["windows"]} == {"web", "player"}
     assert activations == ["web", "player"]
+
+
+@pytest.fixture
+def dialogs(desktop, monkeypatch):
+    """`a` has a dialog, which has its own dialog. The others only look related."""
+    windows = desktop["windows"]
+    windows += [
+        dict(id="child", pid=42, app="firefox", title="Save", x11=False, parent="a"),
+        dict(id="nested", pid=42, app="firefox", title="Replace?", x11=False, parent="child"),
+        dict(id="sibling", pid=42, app="firefox", title="Other page", x11=False, parent=""),
+        dict(id="foreign", pid=50, app="other", title="Fake", x11=False, parent="a"),
+        dict(id="loop", pid=42, app="firefox", title="Loop", x11=False, parent="loop"),
+    ]
+    regions = {"a": [0, 0, 800, 600], "child": [100, 100, 400, 200], "nested": [150, 150, 200, 100]}
+    calls = []
+
+    def kwin(action, **params):
+        if action == "list":
+            return desktop
+        calls.append((action, params["id"]))
+        reply = {"ok": True, "region": regions[params["id"]]}
+        return reply | ({"cursor": [1, 2]} if action == "check_points" else {})
+
+    monkeypatch.setattr(KWin, "request", staticmethod(kwin))
+    win = bridge.dispatch(dict(op="list", pid=43), None)["windows"][0]
+    return desktop, win, calls
+
+
+@pytest.mark.parametrize("active", ["child", "nested"])
+def test_input_reaches_a_dialog_of_the_selected_window(dialogs, active):
+    desktop, win, calls = dialogs
+    desktop["active"] = active
+    reply = bridge.dispatch(dict(op="check", window=win, geometry=True, points=[[160, 160]]), None)
+    # The client still compares the selected window with its original place.
+    assert reply["region"] == [0, 0, 800, 600]
+    assert reply["dialog"]["id"] == active and reply["dialog"]["region"][0] >= 100
+    assert reply["cursor"] == [1, 2] and reply["title"] == "Page"
+    # The point is confirmed in the dialog, which receives the click.
+    assert calls == [("check_points", active), ("window_region", "a")]
+
+
+@pytest.mark.parametrize("active", ["sibling", "foreign", "loop", "b", "", None])
+def test_other_windows_in_front_still_block_input(dialogs, active):
+    desktop, win, calls = dialogs
+    desktop["active"] = active
+    for extra in ({}, {"points": [[160, 160]]}, {"verify": True}):
+        with pytest.raises(RuntimeError, match="prim-plan"):
+            bridge.dispatch(dict(op="check", window=win, geometry=True, **extra), None)
+    assert not calls
+
+
+def test_approval_returns_to_the_same_dialog_only_if_it_belongs_to_the_window(dialogs):
+    desktop, win, _ = dialogs
+    desktop["active"] = "child"
+    dialog = bridge.dispatch(dict(op="check", window=win, geometry=True), None)["dialog"]
+    reply = bridge.dispatch(dict(op="focus", window=win, dialog=dialog, geometry=True), None)
+    assert bridge.Workspace.focus.call_args.args[0].id == reply["dialog"]["id"] == "child"
+    bridge.Workspace.focus.reset_mock()
+    for other, pid in (("sibling", 42), ("foreign", 50)):
+        with pytest.raises(RuntimeError, match="aparține"):
+            bridge.dispatch(dict(op="focus", window=win, dialog=dict(dialog, id=other, pid=pid, start=pid + 100)), None)
+    bridge.Workspace.focus.assert_not_called()

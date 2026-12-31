@@ -446,7 +446,12 @@ impl Worker {
             return false;
         }
         let action = kind == Kind::Action;
+        let mut dialog = Value::Null;
         if action {
+            // Remember the dialog in front, if any, before the question takes focus.
+            if let Ok(mut reply) = self.check(&self.task.borrow(), None) {
+                dialog = reply["dialog"].take();
+            }
             self.out.foreground()
         }
         let (reply, rx) = mpsc::channel();
@@ -474,7 +479,7 @@ impl Worker {
                 Ok(true) if !self.ctl.stopped() && Instant::now() < until => {
                     if action {
                         let t = self.task.borrow();
-                        if let Err(error) = self.focus(&t.window, "", true) {
+                        if let Err(error) = self.focus(&t.window, "", Some(&dialog)) {
                             self.out.emit(Event::Blocked(error));
                             return false;
                         }
@@ -493,24 +498,35 @@ impl Worker {
         Ok((self.selection.check_window(reply)?, reply["titlebar"].as_f64()))
     }
 
+    /// Where input goes: a dialog of the chosen window, or the window itself.
+    fn front(&self, reply: &Value) -> Result<Placement, String> {
+        self.placement(if reply["dialog"].is_object() { &reply["dialog"] } else { reply })
+    }
+
     // Check the output *before* raising a named window, then use its
     // post-activation geometry for all input checks in this request.
-    fn focus(&self, window: &Value, text: &str, restore: bool) -> Result<Value, String> {
+    // `restore` returns after an approval, to the dialog that was in front if any.
+    fn focus(&self, window: &Value, text: &str, restore: Option<&Value>) -> Result<Value, String> {
         self.selection.check_layout()?;
         if window["desktop"] != self.desktop {
             return Err("Spațiul de lucru s-a schimbat. Oprește partajarea și alege din nou.".into());
         }
         let position = bridge(json!({"op":"window_region","window":window,"pid":std::process::id()}))?;
         let before = self.placement(&position)?;
-        if restore && Some(before) != *self.window_region.borrow() {
+        if restore.is_some() && Some(before) != *self.window_region.borrow() {
             return Err("Poziția ferestrei s-a schimbat în timpul confirmării.".into());
         }
         if self.ctl.stopped() {
             return Err("Sesiune oprită.".into());
         }
-        let result = bridge(json!({"op":"focus","window":window,"text":text,"geometry":true}))?;
+        let mut req = json!({"op":"focus","window":window,"text":text,"geometry":true});
+        if let Some(dialog) = restore.filter(|dialog| dialog.is_object()) {
+            req["dialog"] = dialog.clone();
+        }
+        let result = bridge(req)?;
         let after = self.placement(&result)?;
-        if restore && before != after {
+        self.front(&result)?;
+        if restore.is_some() && before != after {
             return Err("Fereastra s-a mutat la reactivare.".into());
         }
         *self.window_region.borrow_mut() = Some(after);
@@ -531,6 +547,8 @@ impl Worker {
         if Some(self.placement(&reply)?) != *self.window_region.borrow() {
             return Err("Poziția sau dimensiunile ferestrei s-au schimbat. Reia comanda.".into());
         }
+        // A dialog can open on another monitor than its window.
+        self.front(&reply)?;
         Ok(reply)
     }
 
@@ -654,12 +672,24 @@ impl Worker {
             }
             let agreed = approved.borrow_mut().take().as_ref() == Some(&cmd.cmd_id);
             let pause = w.ctl.pause.swap(false, SeqCst);
-            let prompt = match action_prompt(events, *w.window_region.borrow(), t.mode, pause, agreed) {
-                Ok(prompt) => prompt,
-                Err(reason) => {
-                    w.out.emit(Event::Blocked(reason.into()));
-                    return false;
+            let blocked = |reason: String| {
+                w.journal.blocked(&cmd.cmd_id, &reason);
+                w.out.emit(Event::Blocked(reason));
+                false
+            };
+            let pointer = matches!(events.first(), Some(PlannedEvent::MouseMove { .. }));
+            // A dialog has its own corners and close button.
+            let front = if pointer {
+                match w.check(&t, None).and_then(|reply| w.front(&reply)) {
+                    Ok(front) => Some(front),
+                    Err(reason) => return blocked(reason),
                 }
+            } else {
+                *w.window_region.borrow()
+            };
+            let prompt = match action_prompt(events, front, t.mode, pause, agreed) {
+                Ok(prompt) => prompt,
+                Err(reason) => return blocked(reason.into()),
             };
             if let Some(prompt) = prompt {
                 let yes = w.ask(Kind::Action, &format!("{prompt}   {}", cmd.line));
@@ -673,11 +703,8 @@ impl Worker {
             if w.ctl.stopped() {
                 return false;
             }
-            if !matches!(events.first(), Some(PlannedEvent::MouseMove { .. }))
-                && let Err(e) = w.check(&t, None)
-            {
-                w.out.emit(Event::Blocked(e));
-                return false;
+            if !pointer && let Err(reason) = w.check(&t, None) {
+                return blocked(reason);
             }
             if started.elapsed() >= Duration::from_secs(27) {
                 w.out
@@ -729,6 +756,7 @@ impl Worker {
             );
             w.journal.pointer(cmd, map, &targets, &positions, result.is_ok());
             if let Err(ref err) = result {
+                w.journal.blocked(&cmd.cmd_id, err);
                 w.out.emit(Event::Blocked(err.clone()));
             }
             result
@@ -856,7 +884,7 @@ impl Worker {
                             let _ = reply.send(c.resolve_visual(&query));
                         }
                         Ok(Request::Switch(window)) => {
-                            match self.focus(&window, "", false) {
+                            match self.focus(&window, "", None) {
                                 Ok(_) => self.out.emit(Event::Switched(window)),
                                 Err(e) => {
                                     self.out.emit(Event::Status(e));
@@ -876,7 +904,7 @@ impl Worker {
                                     t.expected.is_some(),
                                 );
                             }
-                            let result = match self.focus(&t.window, &t.text, false) {
+                            let result = match self.focus(&t.window, &t.text, None) {
                                 Ok(value) => value,
                                 Err(e) => {
                                     self.journal.finish("focus_failed");

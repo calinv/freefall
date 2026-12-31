@@ -82,6 +82,7 @@ class Workspace:
         self.desktop = None
         self.menu = []
         self.active = None
+        self.parents = {}
 
     def windows(self, *, region=None, include_minimized=False):
         action = "list" if region is None else "stack"
@@ -115,7 +116,24 @@ class Workspace:
                     Window(item["id"], pid, birth, item["app"], item["title"], item["x11"], item.get("desktopFile", ""))
                 )
         self.active = next((w for w in result if w.id == data.get("active")), None)
+        self.parents = {item["id"]: item.get("parent") for item in data["windows"]}
         return result
+
+    def owns(self, win, other):
+        """Whether `other` is a dialog of `win`, or of one of its dialogs, in the same process."""
+        if (other.pid, other.start) != (win.pid, win.start):
+            return False
+        current, seen = other.id, set()
+        while current and current not in seen:
+            seen.add(current)
+            current = self.parents.get(current)
+            if current == win.id:
+                return True
+        return False
+
+    def dialog(self, win):
+        """The active dialog of `win`, if it has one in front of it."""
+        return self.active if self.active and self.owns(win, self.active) else None
 
     def focus(self, win):
         self.request("activate", win)
@@ -123,7 +141,8 @@ class Workspace:
         while time.monotonic() < deadline:
             time.sleep(0.12)
             self.windows()
-            if self.active and self.active.key == win.key:
+            # KWin moves focus from a window to the modal dialog in front of it.
+            if self.active and (self.active.key == win.key or self.dialog(win)):
                 return
         raise RuntimeError("Nu pot confirma că fereastra este în prim-plan. Comanda a fost anulată.")
 

@@ -150,6 +150,8 @@ function execute(request) {
             app: String(w.resourceClass || w.desktopFileName || ""),
             desktopFile: String(w.desktopFileName || ""),
             title: String(w.captionNormal || w.caption || ""),
+            // The window this dialog belongs to, as declared by its application.
+            parent: w.transientFor && w.transientFor.internalId ? String(w.transientFor.internalId) : "",
             // Plasma 6 X11 does not expose a separate x11Client property.
             x11: String(w).startsWith("KWin::X11Window(")
         }))};

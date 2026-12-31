@@ -74,9 +74,15 @@ def test_lists_only_current_and_pinned_windows():
     result = execute({"action": "list"})["response"]
     assert result["desktop"] == "here"
     assert result["windows"] == [
-        dict(id=id_, pid=42, app="editor", desktopFile="org.example.Editor", title='Title "quoted"', x11=x11)
+        dict(id=id_, pid=42, app="editor", desktopFile="org.example.Editor", title='Title "quoted"', x11=x11, parent="")
         for id_, x11 in (("first", True), ("second", False))
     ]
+
+
+def test_list_reports_the_window_a_dialog_belongs_to():
+    setup = "windows[1].transientFor = windows[0]; windows[0].transientFor = null;"
+    windows = execute({"action": "list"}, setup)["response"]["windows"]
+    assert [w["parent"] for w in windows] == ["", "first"]
 
 
 @pytest.mark.parametrize("patch", [{"id": "away"}, {"id": "other"}, {"pid": 43}, {"desktop": "there"}])

@@ -239,14 +239,22 @@ def dispatch(request, stream, *, system=None):
     if type(geometry) is not bool:
         raise ValueError
     if op == "focus":
-        space.focus(win)
-    elif not space.active or space.active.key != win.key:
+        target = win
+        if request.get("dialog") is not None:
+            # Return to the dialog that was in front before an approval.
+            target = selected(space, request["dialog"])
+            if not space.owns(win, target):
+                raise RuntimeError("Dialogul nu aparține ferestrei selectate.")
+        space.focus(target)
+    elif not space.active or (space.active.key != win.key and not space.dialog(win)):
         raise RuntimeError("Fereastra selectată nu mai este în prim-plan.")
-    elif request.get("verify") is True:
+    if dialog := space.dialog(win):
+        return dialog_reply(space, win, dialog, request, text)
+    if op == "check" and request.get("verify") is True:
         # Keep the latest title local, tied to the selected process and window.
         params = {"points": request["points"]} if "points" in request else {}
         return dict(space.geometry(win, **params), title=win.title)
-    elif "points" in request:
+    if op == "check" and "points" in request:
         if geometry:
             return space.geometry(win, points=request["points"])
         return {"cursor": space.check_points(win, request["points"])}
@@ -254,6 +262,22 @@ def dispatch(request, stream, *, system=None):
     reply = {"browser": bool(browser), "text": text}
     if geometry:
         reply.update(space.geometry(win))
+    return reply
+
+
+def dialog_reply(space, win, dialog, request, text):
+    """Describe the selected window and the dialog in front, which receives the input."""
+    params = {"points": request["points"]} if "points" in request else {}
+    front = space.geometry(dialog, **params)
+    reply = {
+        "browser": bool(console.browser_name(win)),
+        "text": text,
+        "title": win.title,
+        "dialog": dict(asdict(dialog), desktop=space.desktop, **front),
+        **space.geometry(win, require_active=False),
+    }
+    if "points" in request:
+        reply["cursor"] = front["cursor"]
     return reply
 
 

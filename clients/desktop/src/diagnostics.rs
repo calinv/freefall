@@ -346,6 +346,15 @@ impl Journal {
         );
     }
 
+    /// Why the client withheld an input. Only a fixed code, since messages can name a window.
+    pub fn blocked(&self, cmd_id: &str, message: &str) {
+        if !self.enabled() {
+            return;
+        }
+        let Some(id) = command_id(cmd_id) else { return };
+        self.record("blocked", json!({"cmd_id":id,"reason":blocked_reason(message)}));
+    }
+
     pub fn result(&self, cmd: &WireCommand, result: &CommandResult) {
         if !self.enabled() {
             return;
@@ -371,8 +380,34 @@ impl Journal {
     }
 }
 
+fn blocked_reason(message: &str) -> &'static str {
+    [
+        ("prim-plan", "not_in_front"),
+        ("s-au schimbat", "moved"),
+        ("monitor", "monitor"),
+        ("acoperi", "covered"),
+        ("poziția în", "outside_window"),
+    ]
+    .iter()
+    .find(|(part, _)| message.contains(part))
+    .map_or("other", |(_, code)| code)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn blocked_input_is_logged_as_a_fixed_code() {
+        for (message, code) in [
+            ("Fereastra selectată nu mai este în prim-plan.", "not_in_front"),
+            ("Poziția sau dimensiunile ferestrei s-au schimbat. Reia comanda.", "moved"),
+            ("O altă fereastră poate acoperi poziția aleasă.", "covered"),
+            ("Nu pot confirma poziția în fereastra aleasă.", "outside_window"),
+            ("titlu privat", "other"),
+        ] {
+            assert_eq!(super::blocked_reason(message), code);
+        }
+    }
+
     use super::*;
     use crate::backend::RunMode;
 
