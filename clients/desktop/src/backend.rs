@@ -141,6 +141,13 @@ fn action_prompt(
     Ok((pause || (mode == RunMode::Step && !agreed)).then_some("Permiți această acțiune?"))
 }
 
+/// Brain asks only about some texts. Debug asks about every one, unless this
+/// command was just approved. Step already asks before each input.
+fn write_prompt(mode: RunMode, line: &str, agreed: bool) -> Option<&'static str> {
+    let types = line.split_whitespace().next() == Some("type");
+    (mode == RunMode::Debug && types && !agreed).then_some("Permiți scrierea acestui text?")
+}
+
 /// Auto writes without asking. Everything else Brain wants confirmed still
 /// asks, and so does text with Enter or Tab, which can submit or press a control.
 /// `typing` is the command Brain last announced as plain typing.
@@ -691,7 +698,7 @@ impl Worker {
                 Ok(prompt) => prompt,
                 Err(reason) => return blocked(reason.into()),
             };
-            if let Some(prompt) = prompt {
+            if let Some(prompt) = prompt.or_else(|| write_prompt(t.mode, &cmd.line, agreed)) {
                 let yes = w.ask(Kind::Action, &format!("{prompt}   {}", cmd.line));
                 w.journal.approval(Some(&cmd.cmd_id), yes);
                 if !yes {
@@ -983,6 +990,18 @@ fn exhausted_budgets_block_success_messages() {
         request_status("say: interactive action limit reached".into()),
         Some(Event::Status(_))
     ));
+}
+
+#[test]
+fn debug_asks_once_before_any_text() {
+    for line in ["type \"Test\"", "type \"Salut din Freefall\""] {
+        assert!(write_prompt(RunMode::Debug, line, false).is_some());
+        // Brain already asked about this command.
+        assert!(write_prompt(RunMode::Debug, line, true).is_none());
+        assert!(write_prompt(RunMode::Auto, line, false).is_none());
+    }
+    assert!(write_prompt(RunMode::Debug, "press ctrl+a", false).is_none());
+    assert!(write_prompt(RunMode::Debug, "click 10 10 left", false).is_none());
 }
 
 #[test]

@@ -133,7 +133,7 @@ jpeg-decoder to display the frames already sent to the brain.
    **Pas cu pas** asks before each input. Switching to **Auto** clears
    the on-screen history and stops retaining preview images. All three keep the safety checks and the
    chosen action limit. **Auto** types text without asking, unless it contains
-   Enter or Tab. **Debug** and **Pas cu pas** still ask. Other approvals, such
+   Enter or Tab. **Debug** and **Pas cu pas** ask before any text. Other approvals, such
    as Enter or closing a window, apply in every mode and can display the actual text.
    **Arată textul scris** also shows future typed text in history.
    Screenshots can contain sensitive text regardless of that setting.

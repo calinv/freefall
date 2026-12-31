@@ -859,7 +859,7 @@ impl App {
                 ui.add_enabled_ui(!self.running, |ui| {
                     for (mode, title, hint) in [
                         (RunMode::Step, "Pas cu pas", "Confirmi fiecare acțiune și vezi cadrele în memorie."),
-                        (RunMode::Debug, "Debug", "Vezi cadrele și mișcarea cursorului în memorie. Pentru salvarea jurnalelor, bifează Jurnal comenzi înainte de autorizare."),
+                        (RunMode::Debug, "Debug", "Vezi cadrele și mișcarea cursorului în memorie. Confirmi orice scriere de text. Pentru salvarea jurnalelor, bifează Jurnal comenzi înainte de autorizare."),
                         (RunMode::Auto, "Auto", "Vezi pașii fără imagini. Scrie text fără aprobare. Trecerea la Auto șterge istoricul din memorie."),
                     ] {
                         let response = ui.selectable_value(&mut self.mode, mode, title);
